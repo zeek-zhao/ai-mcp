@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const exe = path.join(here, "bin", "github-mcp-server.exe");
+const exe = path.join(here, "bin", process.platform === "win32" ? "github-mcp-server.exe" : "github-mcp-server");
 const TAG = "[github-launcher]";
 const KEY = "github";
 // 字段的中文名，与 scripts/lib/config-wizard.ps1 的字段目录保持一致
@@ -116,7 +116,7 @@ if (!/^https?:\/\//i.test(baseUrl)) {
 }
 requireFilled("pat", pat);
 if (!existsSync(exe)) {
-  fail(`二进制缺失：${exe}\n下一步：联网运行 mcp-github/setup-github-mcp.ps1 下载锁定版本的官方二进制后重试。`);
+  fail(`二进制缺失：${exe}\n下一步：Ubuntu 运行 mcp-github/setup-github-mcp.sh，Windows 运行 mcp-github/setup-github-mcp.ps1 下载锁定版本的官方二进制后重试。`);
 }
 
 // 官方服务器用 GITHUB_HOST 表示 API 主机；不设置时默认 api.github.com。

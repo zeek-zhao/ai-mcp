@@ -76,9 +76,10 @@ ai-mcp/
 
 ## 四、当前阶段
 
-- 阶段：**M0–M10 的历史范围与验收状态见任务记录；M11 Ubuntu 24 平台支持按 Issue #101 实施中**。Windows 与 Ubuntu 共用仓库根 `mcp.config.json` 契约；服务仍由 Host 按需通过 stdio 拉起，控制面不托管服务。
-- Windows 快速上手：运行 `scripts/mcpctl.ps1`，使用菜单完成配置、Bootstrap、预检与 Host 导出；详见 `docs/host/Host接入配置.md`。
-- Ubuntu 24 快速上手：`scripts/mcpctl.sh config-wizard` → `scripts/mcpctl.sh config-check` → `scripts/mcpctl.sh bootstrap` → `scripts/mcpctl.sh preflight` → `scripts/mcpctl.sh host-export <Host 配置路径>`；可用 `scripts/mcpctl.sh probe [service]` 发送只读 MCP initialize 探活。详见 `docs/host/Ubuntu24-Host接入.md`。mock 握手不等于真实上游调用和桌面 Host 集成，后者仍须依目标环境实际验收。
+- 阶段：**M0–M10 的历史范围与验收状态见任务记录；M11 Ubuntu 24 支持在 `ubuntu24` 分支开发，PR #102 尚待评审/合并**。Windows 与 Ubuntu 共用仓库根 `mcp.config.json` 契约；服务仍由 Host 按需通过 stdio 拉起，控制面不托管服务。
+- Windows 快速上手：Windows 原生入口是 `scripts/mcpctl.ps1`，菜单 4 配置、5 Bootstrap、7 预检、6 Host 导出；首次运行可用 GitHub 专用 `mcp-github/setup-github-mcp.ps1` 安装经 SHA-256 校验的 `.exe`。依赖检查可单独运行 `scripts/bootstrap.ps1 -Check`（不修改环境），默认 Bootstrap 只创建缺失依赖，`-Rebuild` 会删除既有隔离环境。详见 [`docs/host/Host接入配置.md`](docs/host/Host接入配置.md)。
+- Ubuntu 24 快速上手：使用原生 Bash `scripts/mcpctl.sh config-wizard` → `config-check` → `bootstrap` → `preflight` → `host-export <Host 配置路径>`。可选 Python 安装入口 `python3 scripts/install.py check|install|test` 补充依赖检查/安装和结构/只读测试，不替代 Host 导出、预检。详见 [`docs/host/Ubuntu24-Host接入.md`](docs/host/Ubuntu24-Host接入.md)。PowerShell 指南适用于 Windows，不是 Ubuntu 的原生控制面。
+- 两端真实 API 测试只运行 `scripts/tests/cases/services.json` 的固定只读调用；结构/MCP initialize 探活不代表上游 API 调用成功，也不代表桌面 Host 集成已验收。目标环境仍需完成实际 Host 验收。
 - 两端都要求替换模板参考值；配置与凭证不得提交、输出到日志或放入 Host 配置。统一字段见 `docs/services/配置字段说明.md`。
 
 ## 五、安全提示

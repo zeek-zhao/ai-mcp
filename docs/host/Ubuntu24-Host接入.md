@@ -3,7 +3,7 @@
 | 文档编号 | DOC-HOST-002 |
 |---|---|
 | 文档名称 | Ubuntu 24 Host 接入配置 |
-| 版本 | v1.0.0 |
+| 版本 | v1.1.0 |
 | 状态 | 评审中（R） |
 | 密级 | 内部 |
 | 作者 | zeek.zhao |
@@ -24,14 +24,30 @@
 
 ## 2. 初始化与导出
 
+首次设置前，确保系统具备 Node.js/npm、Python 3 与 `python3-venv`；缺失时由管理员按 Ubuntu 发行版包管理流程安装。控制脚本本身不需要 sudo。首次运行向导会从模板创建权限为 `0600` 的真实配置；若文件已存在，向导会拒绝覆盖。随后在本机编辑器中填写真实值，不要把凭证放入命令行、shell 历史、日志或聊天。
+
 ```bash
+# 在仓库根执行。首次设置时只运行一次向导创建配置；再在本机编辑器填写真实值。
 scripts/mcpctl.sh config-wizard
-# 在本机编辑器中填写配置，不要把凭证放入命令行、shell 历史、日志或聊天
+# 若本地已有配置，跳过上面的向导（它会拒绝覆盖），从检查开始。
 scripts/mcpctl.sh config-check
 scripts/mcpctl.sh bootstrap
 scripts/mcpctl.sh preflight
-scripts/mcpctl.sh host-export "$HOME/.config/example-host/mcp.json"
+# 将 <Host配置路径> 替换为当前 Host 官方文档指定的本机配置路径
+scripts/mcpctl.sh host-export "<Host配置路径>"
 ```
+
+`mcpctl.sh` 是 Ubuntu 原生控制面，负责配置检查、依赖准备、预检与 Host 导出；Host 仍直接按 stdio 启动服务。可选 Python 安装入口仅用于依赖检查/安装和自检，不替代上述导出或预检流程：
+
+```bash
+# 可选：按仓库内锁定清单安装隔离依赖；指定真实本地配置路径做轻量检查
+python3 scripts/install.py install
+python3 scripts/install.py check --config "$HOME/path/to/mcp.config.json"
+# 无需真实凭证或网络 API 的结构校验
+python3 scripts/install.py test --structural
+```
+
+`install.py check` 仅做 JSON/必要字段、模板值、运行时与依赖路径的轻量核验，不是完整 JSON Schema 校验；`install` 会联网安装锁定的仓库内依赖，但不改写配置、不调用服务 API。真实服务只读测试必须单独显式运行 `python3 scripts/install.py test --config "$HOME/path/to/mcp.config.json" --timeout-ms 12000`；仅运行 `scripts/tests/cases/services.json` 中固定声明的只读调用，仍需人工确认用例安全。不要运行 `--snapshot`，它会覆盖仓库中的本地快照文件。
 
 导出文件只包含命令、参数和 `MCP_SUITE_CONFIG` 环境变量；不包含服务凭证。目标目录由调用者按所用 Host 的实际配置位置选择。Host 启动命令采用绝对路径，服务名按需登记到 Host 的 MCP 配置。
 
@@ -79,3 +95,4 @@ Atlassian 与 Jenkins 的参数结构同理；导出器会按服务注册表生�
 | 版本 | 日期 | 变更人 | 变更摘要 | 原因/关联条目 |
 |---|---|---|---|---|
 | v1.0.0 | 2026-11-30 | zeek.zhao | 新增 Ubuntu 24 Host stdio 配置、初始化、导出与安全边界 | M11，DEV-022，Issue #101 |
+| v1.1.0 | 2026-11-30 | zeek.zhao | 补充原生 Bash 与可选 Python 安装入口的分工、依赖前提及真实 API 测试边界 | M11，Issue #101
