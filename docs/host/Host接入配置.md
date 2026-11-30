@@ -124,7 +124,7 @@ Windows 验证命令（只做结构检查，无真实配置调用）：
 
 ## 5. Magpie 网关模式（可选）
 
-Magpie（本项目已验收的平台为 Windows 原生托盘程序）可以作为四个服务的**可选中间层**：在 Windows 上按命令模式登记启动命令，统一拉起进程，再把工具转给各 agent 或持密钥的客户端。默认接入方式仍是第 1～3 节的 Host 直连（ADR-006）；网关模式是 ADR-008 定义的例外，按需选用。Linux 路由 JSON 导出与 Magpie 客户端登记/运行是不同能力，后者当前未在 Ubuntu 验收；平台边界与共用配置条件见 §5.1。
+Magpie 可作为四个服务的**可选中间层**：在本机按命令模式登记启动命令，统一拉起进程，再把工具转给已分配的 agent 或客户端。默认接入方式仍是第 1～3 节的 Host 直连（ADR-006）；网关模式是 ADR-008 定义的例外，按需选用。Windows 与本机 Linux CLI 的实际登记情况、只读验证结果及平台验收边界见 §5.1。
 
 ### 5.1 共用配置文件与跨平台路径条件
 
@@ -145,15 +145,13 @@ Windows 原生 Magpie 的 CLI 命令形态已在 Magpie 0.1.4572 上实测。先
 
 项目现有 Magpie 运行/验收依据针对 Windows 原生托盘程序；不能将这些命令、托盘行为或实测结果表述成 Linux Magpie 支持。
 
-#### Linux：当前仅支持路由 JSON 导出
+#### Linux：CLI 已登记；Ubuntu 24 整体验收仍待完成
 
-Ubuntu 控制入口是 `scripts/mcpctl.sh`。执行 `scripts/mcpctl.sh routes-export [输出路径]` 可生成四项服务的 Magpie 路由 JSON（默认仓库根 `gateway.routes.json`）；脚本固定使用 Linux 可执行路径/服务启动器，并把当前配置路径写入每条路由的 `env.MCP_SUITE_CONFIG`。例如在仓库根执行：
+本机实际验证环境为 Ubuntu 22.04（Linux 6.8 内核），Magpie CLI 0.1.5052；没有图形会话（`DISPLAY`/`WAYLAND_DISPLAY` 未设置），因此这里只能确认 CLI 管理能力，不能据此声称 Magpie 桌面托盘已验证。该 CLI 支持 `magpie library mcp add`、`agents`、`local` 等命令，本机已将 Gerrit、GitHub、Jenkins、Atlassian 四项 stdio 服务登记为仅本机条目，并分配给 DSH agent。登记的命令分别调用本仓库 Python/Node 启动器；每项唯一环境变量是 `MCP_SUITE_CONFIG`，没有把凭证放入 Magpie 条目。配置文件 `/home/dev/data/mcp/mcp.config.json` 已收紧为 `0600`。
 
-```bash
-scripts/mcpctl.sh routes-export
-```
+Magpie MCP 登记完成后，另用仓库固定用例进行了直接 stdio 握手、工具发现和只读 API 调用（这验证服务端，不等同于经 Magpie agent/router 的端到端验收）：GitHub 46 项工具及 `get_me` 通过；Jenkins 14 项工具及 `getJobs` 通过；Atlassian 98 项工具及 `jira_get_all_projects` 通过；Gerrit 20 项工具握手成功，但 `query_changes` 因 `curl command failed with exit code 60` 失败，TLS 根因未确认，不能关闭证书校验。
 
-该动作只导出本地 JSON，不会向 Magpie 登记、启动服务或验证调用；仓库当前记录明确说明 Ubuntu 上的 Magpie 桌面集成尚未实际验证。未找到可据以确认 Linux Magpie 客户端/CLI 可用或命令语法兼容的项目证据，因此**不要在 Ubuntu 上照搬 Windows 的 `magpie library mcp add` 命令，也不要声称已实现 Linux Magpie 登记、启动或路由调用**。若要支持 Linux 端 Magpie，需先确认该平台有可用客户端/CLI及其配置/登记格式，然后为 Linux 路由实现补齐一致性校验与实际验收（至少登记、MCP 握手、工具发现、固定只读调用、关闭/回收行为）；在这些事实确认之前，Ubuntu 路由输出只是待平台验收的 JSON 片段。
+仓库入口 `scripts/mcpctl.sh routes-export [输出路径]` 仍只负责导出四项 Linux `mcpServers` JSON，不会自动登记到 Magpie。当前 CLI 实测补充了“可登记”的证据，但本机是 Ubuntu 22.04，尚不能作为 Ubuntu 24 正式平台验收；Magpie 桌面 GUI、经 agent/router 调用、服务进程生命周期/回收也未在本轮验证。Ubuntu 24 完整验收仍需在目标版本验证 Magpie CLI 版本/命令、四项登记、MCP 握手、工具发现、固定只读调用及退出/空闲回收行为。
 
 ### 5.2 Windows 路由格式与命令
 
@@ -240,3 +238,4 @@ magpie library mcp agents Gerrit <agent1,agent2,…>
 | v0.7.0 | 2026-11-26 | zeek.zhao | 新增第 0 节「路径解析优先级」：`MCP_SUITE_CONFIG` > `MCP_SUITE_ROOT` > 脚本位置推断；`MCP_SUITE_ROOT` 无效时不回退、两句报错原文与清除命令；设置方法、生效确认与 CI 校验说明 | 环境变量与工作流（T-ENV-01，Issue #89） |
 | v0.8.0 | 2026-11-26 | zeek.zhao | 新增 6.6「用菜单 8 生成本机路由」：生成位置与格式、已存在时的三种选择、写入前自检、四条登记命令（Magpie 不允许重名登记、重新登记后需重新分派 agent）、`${MCP_SUITE_ROOT}` 登记阶段不展开的实测结论与运行时验证步骤；4.1 样例占位符改为 `${MCP_SUITE_ROOT}`，登记命令改为实测可用的写法 | 环境变量与工作流（T-ENV-02） |
 | v0.9.0 | 2026-11-30 | zeek.zhao | 新增 Windows PowerShell 快速上手，明确菜单流程、依赖准备、GitHub 安装器、只读结构测试及未在 Windows 实机执行的限制；链接 Ubuntu 24 原生 Bash 指引 | M11、Issue #101；双平台使用说明
+| v1.0.0 | 2026-11-30 | zeek.zhao | 补充共用配置文件的安全条件、本机 Magpie Linux CLI 登记步骤与只读验证结果；区分 Ubuntu 22.04 当前验证和 Ubuntu 24 尚待验收的范围，并记录 Gerrit TLS 失败 | M11；PR #102；本机 Magpie 配置
