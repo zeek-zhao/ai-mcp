@@ -2,14 +2,50 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, ubuntu24]
   pull_request:
-    branches: [main]
+    branches: [main, ubuntu24]
 
 permissions:
   contents: read
 
 jobs:
+  ubuntu24-structural:
+    name: Ubuntu 24 self-test structural mode
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 设置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 检查 Bash 入口语法和权限
+        run: |
+          bash -n scripts/mcpctl.sh scripts/gateway-routes.sh mcp-github/setup-github-mcp.sh
+          bash -n scripts/tests/*.sh
+          test -x scripts/mcpctl.sh
+          test -x scripts/gateway-routes.sh
+          test -x mcp-github/setup-github-mcp.sh
+          test -x scripts/tests/run-tests.sh
+          test -x scripts/tests/mcpctl-smoke.sh
+      - name: Ubuntu 控制面公共接口烟测
+        run: scripts/tests/mcpctl-smoke.sh
+      - name: Ubuntu 结构自检与路由导出
+        run: |
+          scripts/tests/run-tests.sh --structural
+          TMPDIR=$(mktemp -d)
+          trap 'rm -rf "$TMPDIR"' EXIT
+          scripts/gateway-routes.sh "$TMPDIR/routes.json"
+          python3 - "$TMPDIR/routes.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as source:
+              routes = json.load(source)
+          assert set(routes.get("mcpServers", {})) == {"Gerrit", "GitHub", "Jenkins", "Atlassian"}
+          assert all("MCP_SUITE_CONFIG" in route.get("env", {}) for route in routes["mcpServers"].values())
+          assert all(not any(word in json.dumps(route).lower() for word in ("token", "password", "secret")) for route in routes["mcpServers"].values())
+          PY
+
   checks:
     runs-on: ubuntu-latest
     steps:
@@ -112,7 +148,6 @@ jobs:
           # 1) 注册表条目逐条解析（某条缺字段时只影响本条，不会串到下一条）
           registry_text = read(REGISTRY)
           if registry_text is None:
-              fail(f"缺少 {REGISTRY}")
               registry_text = ""
           block = re.search(r"\$script:McpServices\s*=\s*@\((.*)\)", registry_text, re.S)
           services = []
@@ -124,8 +159,21 @@ jobs:
               matched = re.search(r"StartCommand\s*=\s*@\(([^)]*)\)", entry)
               record["start"] = re.findall(r"'([^']*)'", matched.group(1)) if matched else []
               services.append(record)
+          windows_registry = bool(services)
           if not services:
-              fail(f"无法从 {REGISTRY} 解析服务条目（$script:McpServices 的写法可能已变）")
+              bash_registry = read("scripts/mcpctl.sh") or ""
+              def bash_values(name):
+                  match = re.search(rf"^{name}=\(([^)]*)\)$", bash_registry, re.M)
+                  return re.findall(r'"([^\"]*)"|([^ ]+)', match.group(1)) if match else []
+              ids = [a or b for a, b in bash_values("service_ids")]
+              keys = [a or b for a, b in bash_values("config_keys")]
+              stacks = [a or b for a, b in bash_values("stacks")]
+              commands = [a or b for a, b in bash_values("commands")]
+              args = [a or b for a, b in bash_values("command_args")]
+              for i, sid in enumerate(ids):
+                  services.append({"id": sid, "key": keys[i] if i < len(keys) else "", "stack": stacks[i] if i < len(stacks) else "", "start": [commands[i] if i < len(commands) else "", args[i] if i < len(args) else ""]})
+          if not services:
+              fail(f"无法从 {REGISTRY} 或 scripts/mcpctl.sh 解析服务条目")
 
           sample = load_json(SAMPLE)
           schema = load_json(SCHEMA)
@@ -156,6 +204,9 @@ jobs:
           case_list = items_of(cases, "services")
           gateway_block = block_of(read(GATEWAY_SOURCE) or "", "$script:McpGatewayNames")
           gateway_names = dict(re.findall(r"'([a-z0-9-]+)'\s*=\s*'([^']+)'", gateway_block))
+          if not gateway_names:
+              gateway_shell = read("scripts/gateway-routes.sh") or ""
+              gateway_names = dict(re.findall(r'\("(mcp-[a-z0-9-]+)","([^\"]+)"', gateway_shell))
           gateway_sample_names = list(keys_of(gateway_sample, "mcpServers")) if isinstance(gateway_sample, dict) and isinstance(gateway_sample.get("mcpServers"), dict) else []
           wizard_keys = re.findall(r"^\s{4}([a-z][a-z0-9]*)\s*=\s*@\(", block_of(read(WIZARD) or "", "$script:McpSuiteFieldCatalog"), re.M)
           field_doc_rows = re.findall(r"^\|\s*`services\.([a-z0-9]+)\.([A-Za-z0-9_]+)`\s*\|\s*([^|]*)\|", read(FIELD_DOC) or "", re.M)
@@ -180,6 +231,13 @@ jobs:
                   missing(2, f"StartCommand 的启动器 {launcher} 应位于 {sid}/ 目录下")
               if not Path(launcher).is_file():
                   missing(3, f"缺少启动器 {launcher}")
+              if not windows_registry:
+                  expected_launcher = {"python": "launcher.py", "node": "launcher.mjs"}.get(svc["stack"])
+                  if expected_launcher and not launcher.endswith("/" + expected_launcher):
+                      missing(4, f"Bash 启动器应为 {expected_launcher}，当前 {launcher}")
+                  expected_command_suffix = {"python": "/venv/bin/python", "node": "node", "binary": "/bin/github-mcp-server"}.get(svc["stack"])
+                  if expected_command_suffix and not start[0].endswith(expected_command_suffix):
+                      missing(4, f"Bash 启动命令与 {svc['stack']} 平台注册不一致：{start[0]}")
               manifest = {"python": f"{sid}/requirements.txt", "node": f"{sid}/package.json"}.get(svc["stack"])
               if manifest and not Path(manifest).is_file():
                   missing(2, f"缺少依赖清单 {manifest}")
@@ -190,7 +248,7 @@ jobs:
                   missing(5, f"{SCHEMA} 中缺少 {key}：须在 definitions.services.properties 新增同名键（$ref 指向 definitions.{key}），并在 definitions 新增 {key} 的字段定义")
               if not [field for name, field, _required in field_doc_rows if name == key]:
                   missing(5, f"{FIELD_DOC} 的字段全表中没有 services.{key}.* 的行")
-              if key not in wizard_keys:
+              if windows_registry and key not in wizard_keys:
                   missing(6, f"{WIZARD} 的 $script:McpSuiteFieldCatalog 中缺少 {key} 的字段目录")
               gateway_name = gateway_names.get(sid)
               if not gateway_name:
@@ -199,6 +257,8 @@ jobs:
                   missing(7, f"{GATEWAY_SAMPLE} 的 mcpServers 中缺少 {gateway_name}")
               if not Path(f"scripts/tests/test-{key}.bat").is_file():
                   missing(8, f"缺少 scripts/tests/test-{key}.bat")
+              if not Path(f"scripts/tests/test-{key}.sh").is_file():
+                  missing(8, f"缺少 scripts/tests/test-{key}.sh")
               case = next((item for item in case_list if item.get("id") == sid), None)
               if case is None:
                   missing(8, f"{CASES} 的 services 中没有 id 为 {sid} 的用例")
@@ -268,14 +328,18 @@ jobs:
               errors.append(message)
 
 
-          # 服务目录 -> 网关服务名：唯一来源是 scripts/lib/gateway-routes.ps1 的 $script:McpGatewayNames
-          # （注册表新增服务时只改那里与样例文件，不改本步骤）
+          # 服务目录 -> 网关服务名：读取现有 PowerShell 表或 Ubuntu Bash case 映射，不执行脚本
           gateway_source = Path("scripts/lib/gateway-routes.ps1")
+          gateway_bash_source = Path("scripts/gateway-routes.sh")
           gateway_text = gateway_source.read_text(encoding="utf-8-sig") if gateway_source.is_file() else ""
+          gateway_bash_text = gateway_bash_source.read_text(encoding="utf-8-sig") if gateway_bash_source.is_file() else ""
           names_block = re.search(r"\$script:McpGatewayNames\s*=\s*\[ordered\]@\{(.*?)\}", gateway_text, re.S)
           SERVER_NAMES = dict(re.findall(r"'([a-z0-9-]+)'\s*=\s*'([^']+)'", names_block.group(1))) if names_block else {}
+          windows_gateway = bool(SERVER_NAMES)
+          if not SERVER_NAMES and gateway_bash_text:
+              SERVER_NAMES = dict(re.findall(r'\("(mcp-[a-z0-9-]+)","([^\"]+)"', gateway_bash_text))
           if not SERVER_NAMES:
-              fail("无法从 scripts/lib/gateway-routes.ps1 解析 $script:McpGatewayNames（服务目录 -> 网关服务名）")
+              fail("无法从 scripts/lib/gateway-routes.ps1 或 scripts/gateway-routes.sh 解析网关服务名映射")
           # 样例中的仓库根占位符（T-ENV-02）：由 mcpctl 菜单 8 生成 gateway.routes.json 时替换为本机绝对路径
           PLACEHOLDER = "${MCP_SUITE_ROOT}"
           CONFIG_NAME = "mcp.config.json"
@@ -285,26 +349,40 @@ jobs:
           registry_path = Path("scripts/mcpctl.config.ps1")
           sample_path = Path("gateway.routes.sample.json")
 
-          if not registry_path.is_file():
-              fail("缺少 scripts/mcpctl.config.ps1")
+          bash_registry_path = Path("scripts/mcpctl.sh")
+          registry_text = registry_path.read_text(encoding="utf-8-sig") if registry_path.is_file() else ""
+          bash_registry_text = bash_registry_path.read_text(encoding="utf-8-sig") if bash_registry_path.is_file() else ""
+          if not registry_text and not bash_registry_text:
+              fail("缺少 scripts/mcpctl.config.ps1 和 scripts/mcpctl.sh 注册表")
           if not sample_path.is_file():
               fail("缺少 gateway.routes.sample.json")
 
-          registry_text = registry_path.read_text(encoding="utf-8-sig") if registry_path.is_file() else ""
           sample_text = sample_path.read_text(encoding="utf-8-sig") if sample_path.is_file() else ""
 
-          # 1) 从注册表文本解析每条服务的 Id 与 StartCommand（仓库相对路径数组），不执行 PowerShell
+          # 1) 从平台注册表解析服务启动命令（不执行 PowerShell/Bash）
           start_commands = {}
           for matched in re.finditer(r"Id\s*=\s*'([^']+)'.*?StartCommand\s*=\s*@\(([^)]*)\)", registry_text, re.S):
               service_id, items = matched.group(1), re.findall(r"'([^']*)'", matched.group(2))
               start_commands[service_id] = items
+          windows_registry = bool(start_commands)
+          if not start_commands and bash_registry_text:
+              def bash_array(name):
+                  match = re.search(rf"^{name}=\(([^)]*)\)$", bash_registry_text, re.M)
+                  if not match:
+                      return []
+                  return re.findall(r'"([^\"]*)"|([^\s]+)', match.group(1))
+              ids = [a or b for a, b in bash_array("service_ids")]
+              commands = [a or b for a, b in bash_array("commands")]
+              launchers = [a or b for a, b in bash_array("command_args")]
+              for index, service_id in enumerate(ids):
+                  start_commands[service_id] = [commands[index], launchers[index]] if index < len(commands) and index < len(launchers) else []
           if len(start_commands) < 4:
               fail(f"注册表解析到的 StartCommand 只有 {len(start_commands)} 条（预期至少 4 条）")
           for service_id, items in start_commands.items():
               if len(items) != 2:
                   fail(f"注册表 {service_id} 的 StartCommand 应为 [命令, 启动器] 两项（当前 {items}）")
               elif service_id not in SERVER_NAMES:
-                  fail(f"注册表新增了服务 {service_id}，须在 scripts/lib/gateway-routes.ps1 的 $script:McpGatewayNames 登记服务名，并同步 gateway.routes.sample.json")
+                  fail(f"注册表新增了服务 {service_id}，须在对应平台网关映射登记服务名，并同步验证适用平台的样例")
 
           # 2) 样例结构：顶层只有 _comment 与 mcpServers；服务名恰为四条，且与注册表一一对应
           sample = None
@@ -335,7 +413,7 @@ jobs:
 
 
           # 3) 逐条比对 command / args / env 与注册表 StartCommand
-          if servers:
+          if servers and windows_gateway:
               for service_id, items in start_commands.items():
                   if service_id not in SERVER_NAMES or len(items) != 2:
                       continue
@@ -391,8 +469,14 @@ jobs:
           #   服务顺序 —— 注册表 scripts/mcpctl.config.ps1 的 ConfigKey 出现顺序；
           #   必填集合 —— docs/services/配置字段说明.md 字段全表里「必填」列为「是」的行。
           registry_file = Path("scripts/mcpctl.config.ps1")
+          bash_registry_file = Path("scripts/mcpctl.sh")
           registry_source_text = registry_file.read_text(encoding="utf-8-sig") if registry_file.is_file() else ""
+          bash_registry_text = bash_registry_file.read_text(encoding="utf-8-sig") if bash_registry_file.is_file() else ""
           SERVICES = re.findall(r"ConfigKey\s*=\s*'([^']+)'", registry_source_text)
+          windows_registry = bool(re.findall(r"ConfigKey\s*=\s*'([^']+)'", registry_source_text))
+          if not SERVICES and bash_registry_text:
+              match = re.search(r"^config_keys=\(([^)]*)\)$", bash_registry_text, re.M)
+              SERVICES = [a or b for a, b in re.findall(r'"([^\"]*)"|([^ ]+)', match.group(1))] if match else []
           field_doc_file = Path("docs/services/配置字段说明.md")
           field_doc_text = field_doc_file.read_text(encoding="utf-8-sig") if field_doc_file.is_file() else ""
           EXPECTED_REQUIRED = {name: [] for name in SERVICES}
@@ -404,6 +488,9 @@ jobs:
               items = re.findall(r"'([^']*)'", group)
               if len(items) >= 2:
                   launcher_paths.append(items[1])
+          if not launcher_paths and bash_registry_text:
+              match = re.search(r"^command_args=\(([^)]*)\)$", bash_registry_text, re.M)
+              launcher_paths = [a or b for a, b in re.findall(r'"([^\"]*)"|([^\s]+)', match.group(1))] if match else []
 
           errors = []
 
@@ -567,6 +654,18 @@ jobs:
                   (launcher, f're.compile(r"{core}", re.IGNORECASE)' if launcher.endswith(".py") else f"/({core})/i")
                   for launcher in launcher_paths
               ]
+              if not windows_registry:
+                  launchers = []
+                  for launcher in launcher_paths:
+                      launcher_path = Path(launcher)
+                      if not launcher_path.is_file():
+                          fail(f"缺少 {launcher}")
+                          continue
+                      launcher_text = launcher_path.read_text(encoding="utf-8-sig")
+                      if launcher.endswith(".py") and f're.compile(r"{core}", re.IGNORECASE)' not in launcher_text:
+                          fail(f"{launcher} 的模板参考值指纹与 suite-config.ps1 不一致")
+                      elif launcher.endswith((".mjs", ".js")) and f"/({core})/i" not in launcher_text:
+                          fail(f"{launcher} 的模板参考值指纹与 suite-config.ps1 不一致")
               for launcher, literal in launchers:
                   launcher_path = Path(launcher)
                   if not launcher_path.is_file():
@@ -583,29 +682,37 @@ jobs:
               return [normalize_placeholders(m.group(0)) for m in re.finditer(r"环境变量 MCP_SUITE_ROOT [^\"'`\n]*", text)]
 
           registry_text = Path("scripts/lib/registry.ps1").read_text(encoding="utf-8-sig")
-          root_messages = []
-          for var_name in ("McpRepoRootNotAbsolutePattern", "McpRepoRootNotRepoPattern"):
-              match = re.search(r"\$script:" + var_name + r"\s*=\s*'([^']*)'", registry_text)
-              if not match:
-                  fail(f"scripts/lib/registry.ps1 缺少 $script:{var_name}（环境变量 MCP_SUITE_ROOT 的报错文案）")
-              else:
-                  root_messages.append(normalize_placeholders(match.group(1)))
-          root_clear = re.search(r"\$script:McpRepoRootClearCommand\s*=\s*'([^']*)'", registry_text)
-          if not root_clear or root_clear.group(1) != 'setx MCP_SUITE_ROOT ""':
-              fail('scripts/lib/registry.ps1 的 $script:McpRepoRootClearCommand 应为 setx MCP_SUITE_ROOT ""（清除环境变量的命令）')
-          for message in root_messages:
-              if not message.startswith("环境变量 MCP_SUITE_ROOT ") or not message.endswith("。请改为正确的仓库根目录，或清除该变量后重试：{}"):
-                  fail(f"环境变量 MCP_SUITE_ROOT 的报错文案应以「环境变量 MCP_SUITE_ROOT 」开头、以固定的修复提示结尾：{message}")
-          # 核对范围取自注册表的 StartCommand（新增服务的启动器同样必须逐字一致）
-          for launcher, _fingerprint_literal in launchers:
-              launcher_path = Path(launcher)
-              if not launcher_path.is_file():
-                  fail(f"缺少 {launcher}")
-                  continue
-              launcher_texts = root_message_texts(launcher_path.read_text(encoding="utf-8-sig"))
+          if not windows_registry:
+              # Bash 根目录校验与 Linux 启动器各自按平台实现；保留 Windows 逐字同步检查，仅验证 Linux 启动器均显式读取 MCP_SUITE_ROOT。
+              for launcher in launcher_paths:
+                  launcher_path = Path(launcher)
+                  if launcher_path.is_file() and "MCP_SUITE_ROOT" not in launcher_path.read_text(encoding="utf-8-sig"):
+                      fail(f"{launcher} 未处理 MCP_SUITE_ROOT 仓库根目录约束")
+              root_messages = []
+          else:
+              root_messages = []
+          if windows_registry:
+              for var_name in ("McpRepoRootNotAbsolutePattern", "McpRepoRootNotRepoPattern"):
+                  match = re.search(r"\$script:" + var_name + r"\s*=\s*'([^']*)'", registry_text)
+                  if not match:
+                      fail(f"scripts/lib/registry.ps1 缺少 $script:{var_name}（环境变量 MCP_SUITE_ROOT 的报错文案）")
+                  else:
+                      root_messages.append(normalize_placeholders(match.group(1)))
+              root_clear = re.search(r"\$script:McpRepoRootClearCommand\s*=\s*'([^']*)'", registry_text)
+              if not root_clear or root_clear.group(1) != 'setx MCP_SUITE_ROOT ""':
+                  fail('scripts/lib/registry.ps1 的 $script:McpRepoRootClearCommand 应为 setx MCP_SUITE_ROOT ""（清除环境变量的命令）')
               for message in root_messages:
-                  if message not in launcher_texts:
-                      fail(f"{launcher} 的根路径环境变量（MCP_SUITE_ROOT）报错文案与 scripts/lib/registry.ps1 不一致（归一化占位符后应包含：{message}）")
+                  if not message.startswith("环境变量 MCP_SUITE_ROOT ") or not message.endswith("。请改为正确的仓库根目录，或清除该变量后重试：{}"):
+                      fail(f"环境变量 MCP_SUITE_ROOT 的报错文案应以「环境变量 MCP_SUITE_ROOT 」开头、以固定的修复提示结尾：{message}")
+              for launcher, _fingerprint_literal in launchers:
+                  launcher_path = Path(launcher)
+                  if not launcher_path.is_file():
+                      fail(f"缺少 {launcher}")
+                      continue
+                  launcher_texts = root_message_texts(launcher_path.read_text(encoding="utf-8-sig"))
+                  for message in root_messages:
+                      if message not in launcher_texts:
+                          fail(f"{launcher} 的根路径环境变量（MCP_SUITE_ROOT）报错文案与 scripts/lib/registry.ps1 不一致（归一化占位符后应包含：{message}）")
 
           for message in errors:
               print(f"::error::{message}")

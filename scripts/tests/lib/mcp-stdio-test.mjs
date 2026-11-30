@@ -34,7 +34,9 @@ const CASES_PATH = path.join(TESTS_DIR, "cases", "services.json");
 const SAMPLE_FILE = "mcp.config.sample.json";
 const SCHEMA_FILE = "mcp.config.schema.json";
 const REGISTRY_FILE = path.join("scripts", "mcpctl.config.ps1");
+const BASH_REGISTRY_FILE = path.join("scripts", "mcpctl.sh");
 const GATEWAY_ROUTES_FILE = path.join("scripts", "lib", "gateway-routes.ps1");
+const BASH_GATEWAY_ROUTES_FILE = path.join("scripts", "gateway-routes.sh");
 const GATEWAY_SAMPLE_FILE = "gateway.routes.sample.json";
 const SNAPSHOT_DIR = path.join(TESTS_DIR, "tools-snapshot");
 const DIFF_SUMMARY_KEYWORD = "工具快照差异";
@@ -99,7 +101,7 @@ function isTemplate(value) { return TEMPLATE_VALUE_PATTERN.test(String(value)); 
 function isPlaceholder(value) { return /^\s*<.*>\s*$/.test(String(value)); }
 function isFilled(value) { const s = String(value ?? "").trim(); return s.length > 0 && !isPlaceholder(s) && !isTemplate(s); }
 function hasSeparator(item) { return /[\\/]/.test(item) || path.isAbsolute(item); }
-function validRoot(dir) { try { return typeof dir === "string" && dir.length > 0 && existsSync(path.join(dir, "scripts", "mcpctl.config.ps1")); } catch { return false; } }
+function validRoot(dir) { try { return typeof dir === "string" && dir.length > 0 && (existsSync(path.join(dir, "scripts", "mcpctl.config.ps1")) || existsSync(path.join(dir, BASH_REGISTRY_FILE))); } catch { return false; } }
 function readJson(file) { return JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")); }
 
 // ---------- 工具快照（T-FLOW-02） ----------
@@ -115,7 +117,7 @@ function snapshotPath(caseDef) { return path.join(SNAPSHOT_DIR, `${caseDef.id}.j
 function readSnapshot(caseDef) {
   const file = snapshotPath(caseDef);
   const label = `scripts/tests/tools-snapshot/${caseDef.id}.json`;
-  if (!existsSync(file)) { return { problem: `没有快照文件 ${label}（先运行 scripts\\tests\\run-tests.bat --snapshot）` }; }
+  if (!existsSync(file)) { return { problem: `没有快照文件 ${label}（先运行 Node 自检器 --snapshot）` }; }
   let doc;
   try { doc = readJson(file); } catch (e) { return { problem: `快照文件 ${label} 不是合法 JSON：${sanitize(e.message)}` }; }
   if (!doc || !Array.isArray(doc.tools) || doc.tools.some((t) => !t || typeof t.name !== "string" || typeof t.descriptionHash !== "string")) {
@@ -126,7 +128,7 @@ function readSnapshot(caseDef) {
 function writeSnapshot(caseDef, digests) {
   const tools = [...digests].sort((a, b) => a.name.localeCompare(b.name, "en"));
   const doc = {
-    _comment: "工具快照（T-FLOW-02）：只含工具名、说明哈希与字段名，不含凭证与实例信息。由 scripts/tests/run-tests.bat --snapshot 生成，请勿手工编辑。",
+    _comment: "工具快照（T-FLOW-02）：只含工具名、说明哈希与字段名，不含凭证与实例信息。由平台入口脚本 --snapshot 生成，请勿手工编辑。",
     service: caseDef.id,
     capturedAt: new Date().toISOString().slice(0, 10),
     toolCount: tools.length,
@@ -205,20 +207,48 @@ function resolveConfigPath(root) {
 }
 
 function readRegistry(root) {
-  const text = readFileSync(path.join(root, REGISTRY_FILE), "utf8").replace(/^\uFEFF/, "");
   const entries = new Map();
-  const re = /Code\s*=\s*'([^']+)'[\s\S]*?Id\s*=\s*'([^']+)'[\s\S]*?StartCommand\s*=\s*@\(([^)]*)\)[\s\S]*?ConfigKey\s*=\s*'([^']+)'[\s\S]*?Stack\s*=\s*'([^']+)'/g;
-  for (const m of text.matchAll(re)) {
-    const startCommand = [...m[3].matchAll(/'([^']*)'/g)].map((x) => x[1]);
-    entries.set(m[2], { code: m[1], id: m[2], startCommand, configKey: m[4], stack: m[5] });
+  const bashPath = path.join(root, BASH_REGISTRY_FILE);
+  if (!IS_WIN && existsSync(bashPath)) {
+    const text = readFileSync(bashPath, "utf8").replace(/^\uFEFF/, "");
+    const values = (name) => text.match(new RegExp(`${name}=\\(([^)]*)\\)`))?.[1]?.match(/"[^"]*"|[^ ]+/g)?.map((v) => v.replace(/^"|"$/g, "")) ?? [];
+    const ids = values("service_ids"); const keys = values("config_keys"); const stacks = values("stacks");
+    const commands = values("commands");
+    const args = values("command_args").map((v) => v.replace(/^\$ROOT\//, ""));
+    const names = ["Gerrit", "GitHub", "Jenkins", "Atlassian"];
+    for (let i = 0; i < ids.length; i++) { entries.set(ids[i], { code: names[i] ?? ids[i], id: ids[i], startCommand: [commands[i] === "node" ? "node" : commands[i].replace(/^\$ROOT\//, ""), args[i] ?? ""], configKey: keys[i] ?? "", stack: stacks[i] ?? "" }); }
+    if (entries.size > 0) { return entries; }
+  }
+  const psPath = path.join(root, REGISTRY_FILE);
+  if (existsSync(psPath)) {
+    const text = readFileSync(psPath, "utf8").replace(/^\uFEFF/, "");
+    const re = /Code\s*=\s*'([^']+)'[\s\S]*?Id\s*=\s*'([^']+)'[\s\S]*?StartCommand\s*=\s*@\(([^)]*)\)[\s\S]*?ConfigKey\s*=\s*'([^']+)'[\s\S]*?Stack\s*=\s*'([^']+)'/g;
+    for (const m of text.matchAll(re)) {
+      const startCommand = [...m[3].matchAll(/'([^']*)'/g)].map((x) => x[1]);
+      entries.set(m[2], { code: m[1], id: m[2], startCommand, configKey: m[4], stack: m[5] });
+    }
+    if (entries.size > 0) { return entries; }
   }
   return entries;
 }
 function readGatewayNames(root) {
-  const text = readFileSync(path.join(root, GATEWAY_ROUTES_FILE), "utf8").replace(/^\uFEFF/, "");
-  const block = /McpGatewayNames\s*=\s*\[ordered\]@\{([\s\S]*?)\}/.exec(text);
   const names = new Map();
-  if (block) { for (const m of block[1].matchAll(/'([^']+)'\s*=\s*'([^']+)'/g)) { names.set(m[1], m[2]); } }
+  const psPath = path.join(root, GATEWAY_ROUTES_FILE);
+  if (existsSync(psPath)) {
+    const text = readFileSync(psPath, "utf8").replace(/^\uFEFF/, "");
+    const block = /McpGatewayNames\s*=\s*\[ordered\]@\{([\s\S]*?)\}/.exec(text);
+    if (block) { for (const m of block[1].matchAll(/'([^']+)'\s*=\s*'([^']+)'/g)) { names.set(m[1], m[2]); } }
+    if (names.size > 0) { return names; }
+  }
+  const bashPath = path.join(root, BASH_GATEWAY_ROUTES_FILE);
+  if (existsSync(bashPath)) {
+    const text = readFileSync(bashPath, "utf8");
+    const matches = text.matchAll(/\["([^"]+)"\]\s*=\s*\[\s*"([^"]+)"/g);
+    for (const m of matches) { names.set(m[1], m[2]); }
+  }
+  if (names.size === 0) {
+    for (const [service, gateway] of [["mcp-gerrit", "Gerrit"], ["mcp-github", "GitHub"], ["mcp-jenkins", "Jenkins"], ["mcp-atlassian", "Atlassian"]]) { names.set(service, gateway); }
+  }
   return names;
 }
 function readRequiredFields(schema) {
@@ -233,7 +263,7 @@ function readRequiredFields(schema) {
 // snapshotMode = 正在写入快照（--snapshot）：此时不校验快照是否存在、是否与期望数一致（否则无法生成第一份快照）
 function staticChecks(ctx, snapshotMode = false) {
   const problems = [];
-  if (ctx.registry.size === 0) { problems.push("注册表解析不到任何服务（scripts/mcpctl.config.ps1 的 Id / StartCommand / ConfigKey / Stack 写法可能已变）"); }
+  if (ctx.registry.size === 0) { problems.push("注册表解析不到任何服务（Windows PowerShell 或 Ubuntu Bash 服务定义可能已变）"); }
   const caseIds = ctx.cases.map((c) => c.id);
   const dup = caseIds.filter((id, i) => caseIds.indexOf(id) !== i);
   for (const id of dup) { problems.push(`用例 ${id} 重复`); }
@@ -243,7 +273,7 @@ function staticChecks(ctx, snapshotMode = false) {
     if (!reg) { problems.push(`用例 ${c.id} 在注册表中不存在`); continue; }
     if (c.configKey !== reg.configKey) { problems.push(`用例 ${c.id} 的 configKey（${c.configKey}）与注册表（${reg.configKey}）不一致`); }
     const expectedName = ctx.gatewayNames.get(c.id);
-    if (!c.gatewayName || c.gatewayName !== expectedName) { problems.push(`用例 ${c.id} 的 gatewayName（${c.gatewayName ?? "空"}）与 scripts/lib/gateway-routes.ps1 的 McpGatewayNames（${expectedName ?? "未登记"}）不一致`); }
+    if (!c.gatewayName || c.gatewayName !== expectedName) { problems.push(`用例 ${c.id} 的 gatewayName（${c.gatewayName ?? "空"}）与平台路由名称（${expectedName ?? "未登记"}）不一致`); }
     if (!(c.gatewayName in (ctx.gatewaySample?.mcpServers ?? {}))) { problems.push(`网关样例 ${GATEWAY_SAMPLE_FILE} 中没有服务 ${c.gatewayName ?? "（空）"}`); }
     if (!Number.isInteger(c.expectedTools) || c.expectedTools <= 0) { problems.push(`用例 ${c.id} 的 expectedTools 须为正整数`); }
     if (!c.readOnlyCall || typeof c.readOnlyCall.tool !== "string" || !c.readOnlyCall.tool) { problems.push(`用例 ${c.id} 缺少 readOnlyCall.tool`); }
@@ -265,7 +295,7 @@ function staticChecks(ctx, snapshotMode = false) {
       if (dupNames.length) { problems.push(`用例 ${c.id} 的快照有重复工具名：${[...new Set(dupNames)].join("、")}`); }
       if (snap.doc.toolCount !== names.length) { problems.push(`用例 ${c.id} 的快照 toolCount（${snap.doc.toolCount}）与 tools 条数（${names.length}）不一致`); }
       if (names.length !== c.expectedTools) {
-        problems.push(`用例 ${c.id} 的快照工具数（${names.length}）与 expectedTools（${c.expectedTools}）不一致：升级后先运行 run-tests.bat --diff 评估差异，再用 run-tests.bat --snapshot 更新快照`);
+        problems.push(`用例 ${c.id} 的快照工具数（${names.length}）与 expectedTools（${c.expectedTools}）不一致：先运行 Node 自检器 --diff 评估，再运行 --snapshot 更新快照`);
       }
     }
   }
@@ -297,11 +327,11 @@ function resolveCommand(ctx, reg, structural) {
   if (hasSeparator(first)) {
     const abs = path.resolve(ctx.root, first);
     if (existsSync(abs)) { return { command: abs, problem: null }; }
-    if (structural && /python\.exe$/i.test(first)) {
+    if (structural && /python(?:\.exe)?$/i.test(first)) {
       const interpreter = findPythonFallback();
       if (interpreter) { return { ...interpreter, problem: null, fallback: true }; }
     }
-    return { command: null, problem: `依赖未安装：缺少 ${first}（先运行 scripts/bootstrap.ps1；结构模式下也可安装常规发行版 Python 3 到 PATH）` };
+    return { command: null, problem: `依赖未安装：缺少 ${first}（请运行对应平台的 bootstrap 控制器；结构模式下也可安装 Python 3 到 PATH）` };
   }
   if (commandAvailable(first)) { return { command: first, problem: null }; }
   return { command: null, problem: `PATH 中找不到 ${first}` };
@@ -395,7 +425,7 @@ async function runDirect(ctx, caseDef, opts) {
     return { status: "BLOCKED", reason: `启动器以模板配置启动时异常退出（退出码 ${outcome.code}）：${line || "无错误输出"}` };
   }
   const configPath = opts.config ? path.resolve(opts.config) : resolveConfigPath(ctx.root);
-  if (!existsSync(configPath)) { return { status: "BLOCKED", reason: "统一配置不存在（先运行 scripts/mcpctl.ps1 菜单 4 配置向导）" }; }
+  if (!existsSync(configPath)) { return { status: "BLOCKED", reason: "统一配置不存在（先运行对应平台的配置向导）" }; }
   let cfg;
   try { cfg = readJson(configPath); } catch (e) { return { status: "BLOCKED", reason: `统一配置不是合法 JSON：${sanitize(e.message)}` }; }
   const state = configState(ctx, caseDef, cfg);

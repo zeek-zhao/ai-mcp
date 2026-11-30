@@ -9,13 +9,13 @@ description: zeek-zhao/ai-mcp 仓库的唯一定义性开发技能。凡在本�
 |---|---|
 | 文档编号 | AI-SKILL-001 |
 | 文档名称 | AI 开发技能文件 |
-| 版本 | v1.4.0 |
+| 版本 | v1.5.0 |
 | 状态 | 生效（A） |
 | 密级 | 内部 |
 | 作者 | zeek.zhao |
 | 创建日期 | 2026-11-25 |
-| 最后更新 | 2026-11-26 |
-| 关联里程碑 | M0–M10 |
+| 最后更新 | 2026-11-30 |
+| 关联里程碑 | M0–M11 |
 | 评审人 | 自审 |
 | 存放路径 | `skills/ai-mcp-dev/SKILL.md` |
 
@@ -23,7 +23,7 @@ description: zeek-zhao/ai-mcp 仓库的唯一定义性开发技能。凡在本�
 
 ## 1. 仓库定位
 
-Windows 本地多独立 MCP Server 套件：Gerrit / GitHub / Jenkins / Atlassian（Jira + Confluence）**一服务一独立进程**，由 **PowerShell 全中文菜单总控**（`scripts/mcpctl.ps1`）统一配置、启停、状态管理；Host 通过 stdio 按需拉起。
+Windows 与 Ubuntu 24 本地多独立 MCP Server 套件：Gerrit / GitHub / Jenkins / Atlassian（Jira + Confluence）**一服务一独立进程**；由 Windows PowerShell（`scripts/mcpctl.ps1`）或 Ubuntu Bash（`scripts/mcpctl.sh`）总控统一配置与治理，Host 仍通过 stdio 按需拉起。
 
 ## 2. 动手前必读（固定顺序）
 
@@ -38,7 +38,7 @@ Windows 本地多独立 MCP Server 套件：Gerrit / GitHub / Jenkins / Atlassia
 ## 3. 不可更改的架构约束（违反即打回）
 
 - **方案A**：一服务一独立 MCP Server 进程（`mcp-gerrit/`、`mcp-github/`、`mcp-jenkins/`、`mcp-atlassian/`），禁止聚合单体。
-- 总控必须是 PowerShell 全中文菜单脚本；路径全部仓库相对定位；面向 Windows。
+- 总控按平台使用原生全中文菜单脚本：Windows PowerShell、Ubuntu 24 Bash；入口分别为 `scripts/mcpctl.ps1` 与 `scripts/mcpctl.sh`。平台专属配置、路径与启动语义由对应控制器实现，不得破坏 Windows 兼容性。
 - stdio 本地按需拉起为主形态；不使用远程托管 MCP 端点作为主路径。
 - **Jenkins 零侵入**：只通过 REST API + API Token 调用，不安装插件、不改实例配置。
 - 依赖仓库内隔离：各子服务自持 venv / node_modules 与锁定文件；不污染系统全局 Python/Node。
@@ -49,7 +49,7 @@ Windows 本地多独立 MCP Server 套件：Gerrit / GitHub / Jenkins / Atlassia
 
 ## 4. 里程碑流程（严格顺序）
 
-依赖链：`M0 → M1 → {M2→M5, M3→M6, M4→M7、M8}`，`M3 → M9`，`M5–M9 → M10`。
+依赖链：`M0 → M1 → {M2→M5, M3→M6, M4→M7、M8}`，`M3 → M9`，`M5–M9 → M10`；M11 为 Windows 保持兼容前提下的 Ubuntu 24 平台支持。
 
 - **一次只承接一个里程碑**；前一里程碑 PR 合并入 main 后才能开始下一个。
 - 每里程碑一个 Issue：标题 `[M<n>] <里程碑名称>`，打 `m<n>` 标签并关联同名 GitHub Milestone。
@@ -91,21 +91,22 @@ Windows 本地多独立 MCP Server 套件：Gerrit / GitHub / Jenkins / Atlassia
 | 服务 | 技术路线 | 关键要点 |
 |---|---|---|
 | mcp-jenkins | npm 包 `jenkins-mcp-server@^1.0.3`，`node_modules` 本地化 | `launcher.mjs` 先读 `credentials.env` 注入 env，再**动态 `await import()`** 上游入口（静态 import 会被提升、先于 credentials.env 执行，触发 validateConfig `exit(1)`）；env：`JENKINS_URL`、`JENKINS_USERNAME`、`JENKINS_API_TOKEN` |
-| mcp-github | 官方 Go 单二进制 `github-mcp-server.exe`（GitHub Releases `Windows_x86_64.zip`） | v2.x 必须显式 `stdio` 子命令；`--read-only`、`--toolsets` 控制能力面；env：`GITHUB_PERSONAL_ACCESS_TOKEN` |
+| mcp-github | 官方 Go 单二进制；Windows 用 `github-mcp-server.exe` / `Windows_x86_64.zip`，Ubuntu 用 `github-mcp-server` / Linux x86_64 发布物 | v2.x 必须显式 `stdio` 子命令；`--read-only`、`--toolsets` 控制能力面；按平台校验发布校验和；env：`GITHUB_PERSONAL_ACCESS_TOKEN` |
 | mcp-atlassian | Python venv + `pip install mcp-atlassian==<锁定版本>` | stdio 或常驻 HTTP（`127.0.0.1:9111/mcp`，streamable-http）；PAT 存 `credentials.env`；Jira/Confluence 同进程双命名空间 |
 
 已知坑（复用时先查）：
-- Windows 商店 `python` stub 返回 9009 —— 必须用各子服务 `venv\Scripts\python.exe`。
+- Python 一律调用服务本地虚拟环境：Windows `venv\Scripts\python.exe`；Ubuntu `venv/bin/python`。
 - 凭证只进 `credentials.env`，绝不写进 Host 配置文件（mcp.json 等）。
 - 重复拉起常驻进程会锁日志文件；先查 PID/端口再启动。
-- PowerShell 中文注释/输出保存为 **UTF-8 with BOM**，避免 Windows PowerShell 5.1 乱码。
+- PowerShell 中文注释/输出保存为 **UTF-8 with BOM**，避免 Windows PowerShell 5.1 乱码；Bash 脚本按 UTF-8 保存，Linux 不依赖 BOM。
 
 连通测试授权（仓库维护人 2026-11-25 批准）：M5–M8 允许使用上述已配置凭证执行**只读探活**，并把「已验证版本 / 实际工具集 / 已知限制」回填 `docs/services/服务接入说明.md`；凭证绝不入库、绝不写入对话或日志。
 
 ## 9. 脚本与工程约定
 
-- PowerShell：文件 UTF-8 with BOM；`$ErrorActionPreference = 'Stop'`；中文提示；提交前本地跑与 CI 同款 `[System.Management.Automation.Language.Parser]::ParseFile` 语法自检。
-- Python：仅使用各子服务目录内 venv 解释器；依赖锁定（requirements 锁定版本）。
+- Windows PowerShell：文件 UTF-8 with BOM；`$ErrorActionPreference = 'Stop'`；中文提示；提交前本地跑与 CI 同款 `[System.Management.Automation.Language.Parser]::ParseFile` 语法自检。
+- Bash（Ubuntu 24）：入口脚本使用 `/usr/bin/env bash` 与 `set -euo pipefail`，不得依赖 root/sudo；所有路径相对仓库定位并妥善处理空格。Shell 脚本由 Ubuntu 24 CI 执行语法与行为测试。
+- Python：仅使用各子服务目录内 venv 解释器（Windows `venv\\Scripts\\python.exe`、Ubuntu `venv/bin/python`）；依赖锁定（requirements 锁定版本）。
 - Node：`node_modules` 固定在各子服务目录内；锁定文件（package-lock.json）入库。
 - 临时/中间脚本一律放在**仓库外**工作区临时目录，绝不提交进仓库。
 - 交互脚本防输入结束空转：`Read-Host` 返回 `$null`（标准输入已到末尾）即提示并退出，不得落入默认动作；`Read-Host -AsSecureString` 在标准输入被重定向时会永久阻塞，读取敏感字段前先判断 `[Console]::IsInputRedirected`。
@@ -122,3 +123,4 @@ Windows 本地多独立 MCP Server 套件：Gerrit / GitHub / Jenkins / Atlassia
 | v1.2.0 | 2026-11-26 | zeek.zhao | §6 新增合并前台账审计要求（scripts/lib/ledger-audit.ps1，CI 同款；结论未回填的验收记录不得标生效（A）） | 验收文档状态纠正（T-FIX-G，Issue #75） |
 | v1.3.0 | 2026-11-26 | zeek.zhao | §4 新增任务状态口径（「已完成」仅用于交付物已形成且验收通过的任务；纯文档产出在负责人确认前记待验收） | 小口径与洁净度（T-FIX-J，Issue #79） |
 | v1.4.0 | 2026-11-26 | zeek.zhao | §6 补充文首新增更新记录版本段后的自检要求（段数加一、上一版段标题仍在；台账审计核对段结构）；§9 补充 PowerShell 补丁脚本的拼接与校验约定 | 更新记录段结构修复（T-FIX-02，Issue #99） |
+| v1.5.0 | 2026-11-30 | zeek.zhao | 将仓库定位、控制面、GitHub MCP 二进制与 Python venv 约束扩展到 Windows/Ubuntu 24 双平台；明确 Bash 控制器规范与 M11 | Ubuntu 24 支持（DEV-022，Issue #101） |
