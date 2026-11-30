@@ -1,11 +1,11 @@
-﻿# ai-mcp · 本地 MCP 套件
+# ai-mcp · 本地 MCP 套件
 
-> 在 Windows 本地运行的一组独立 MCP Server，统一对接 Gerrit、GitHub、Jenkins、Atlassian（Jira + Confluence），由全中文总控脚本统一配置与诊断，服务由 Host 按需以 stdio 拉起。
+> 在 Windows 与 Ubuntu 24 本地运行的一组独立 MCP Server，统一对接 Gerrit、GitHub、Jenkins、Atlassian（Jira + Confluence），由各平台原生总控脚本统一配置与诊断，服务由 Host 按需以 stdio 拉起。
 
 | 项目 | 内容 |
 |---|---|
 | 仓库 | zeek-zhao/ai-mcp |
-| 目标平台 | Windows（本地运行，优先 stdio 按需拉起） |
+| 目标平台 | Windows 与 Ubuntu 24（本地运行，优先 stdio 按需拉起） |
 | 架构 | 多独立 MCP Server（一服务一进程，禁止单聚合大单体） |
 | 协作方式 | GitHub 仓库 + Issue / PR / Milestone 流程 |
 | 文档模式 | ISO 风格文档控制（编号、版本、变更记录、台账留痕） |
@@ -18,15 +18,16 @@
 | 文档管理规范 | `docs/00-文档管理规范.md` | 编号、版本、状态、目录与变更记录规则，新增文档前必读 |
 | 文档台账 | `docs/01-文档台账.md` | 全部文档的登记清单（编号、版本、状态、路径、负责人） |
 | 项目计划书 | `docs/planning/项目计划书.md` | 背景、目标、约束、选型、范围 |
-| 里程碑规划 | `docs/planning/里程碑规划.md` | M0–M10 里程碑划分与依赖关系 |
+| 里程碑规划 | `docs/planning/里程碑规划.md` | M0–M11 里程碑划分与依赖关系 |
 | 新增 MCP 服务工作流 | `docs/planning/新增MCP服务工作流.md` | 新增服务的 10 步流程、每步完成判据与 CI 一致性检查覆盖范围 |
 | 升级 MCP 服务工作流 | `docs/planning/升级MCP服务工作流.md` | 升级服务的 8 步流程：工具快照对比、差异处理、PR 工具数校验与回滚路径 |
 | 架构与决策记录 | `docs/architecture/架构与决策记录.md` | 架构决策（ADR）与取舍理由 |
 | 服务接入说明 | `docs/services/服务接入说明.md` | 四个服务的选型、配置段、能力与已知限制 |
 | 配置字段说明 | `docs/services/配置字段说明.md` | 统一配置 `mcp.config.json` 的字段表、参考值与填写规则 |
-| 自检脚本说明 | `docs/services/自检脚本说明.md` | `scripts/tests/` 自检脚本：四态退出码与直连 / 结构 / 网关三种模式 |
+| 自检脚本说明 | `docs/services/自检脚本说明.md` | `scripts/tests/` 自检脚本：Windows / Ubuntu 入口与四态退出码、结构 / 直连 / 网关 / 快照 / 对比模式 |
 | 安全与凭证管理 | `docs/security/安全与凭证管理.md` | 凭证、权限、密钥扫描与审计要求 |
-| Host 接入配置 | `docs/host/Host接入配置.md` | Cursor / Claude Desktop 等 Host 的接入示例 |
+| Host 接入配置（Windows） | `docs/host/Host接入配置.md` | Windows Host 接入示例 |
+| Ubuntu 24 Host 接入配置 | `docs/host/Ubuntu24-Host接入.md` | Ubuntu stdio 启动、配置导出与安全边界 |
 | 任务清单 | `docs/operations/任务清单.md` | 可执行任务条目、状态、依赖、验收标准 |
 | 问题记录 | `docs/operations/问题记录.md` | 开发过程中遇到的问题、原因、措施与状态 |
 | 更新记录 | `docs/operations/更新记录.md` | 每次版本/提交做了什么的变更日志 |
@@ -65,7 +66,7 @@ ai-mcp/
 ├─ .github/                 # Issue/PR 模板、CI、CODEOWNERS
 ├─ docs/                    # 工程文档（人读）
 ├─ ai/                      # AI 指令文档（AI 读）
-├─ scripts/                 # 总控脚本（PowerShell）
+├─ scripts/                 # 平台原生总控：Windows PowerShell、Ubuntu Bash
 │  └─ lib/
 ├─ mcp-gerrit/              # 服务目录：启动器（读取统一配置）+ 依赖清单与锁定文件
 ├─ mcp-github/
@@ -75,9 +76,11 @@ ai-mcp/
 
 ## 四、当前阶段
 
-- 阶段：**M0–M9 完成；统一配置改造（ADR-007）完成；M10 验收清单已就绪，待负责人执行**。四个服务与总控共用仓库根的 `mcp.config.json`：配置向导逐字段录入，启动器经 `MCP_SUITE_CONFIG` 读取，Host 配置导出自带 env；分服务配置模板已下线。登录预检与环境自愈见菜单 7。真实只读连通验证：Gerrit、GitHub、Jenkins、Jira、Confluence 均已由 AI 用负责人提供的凭证验证成功（待负责人签字确认，记录见验收记录各服务的「执行记录」）；Jira 与 Confluence 令牌不同时，在统一配置填写可选字段 `confluencePersonalAccessToken`。
-- 下一阶段：人工验收与回填——先按 `docs/operations/验收记录-M5至M8.md` 完成四服务 Host 握手与连通验收（TASK-M5-02 ~ TASK-M8-02），再按 `docs/operations/验收记录-M10.md` 完成 Host 端到端验收（TASK-M10-01）并回填结论。DEV-001 的处置决定已留痕（暂缓重置，状态保持开放）。
-- 快速上手：复制 `mcp.config.sample.json` 为 `mcp.config.json` 后运行 `scripts/mcpctl.ps1`（菜单 4 配置向导逐字段录入 → 菜单 5 Bootstrap 初始化依赖 → 菜单 7 登录预检确认无未通过项 → 菜单 6 导出 Host 配置）；字段含义见 `docs/services/配置字段说明.md`。复制后必须替换全部 example / zhangsan 类参考值（或直接用菜单 4 配置向导逐字段录入），否则服务不会被判定就绪。仓库不在固定位置时，设置环境变量 `MCP_SUITE_ROOT`（仓库根目录的绝对路径）即可，规则见 `docs/host/Host接入配置.md` 第 0 节。
+- 阶段：**M0–M10 的历史范围与验收状态见任务记录；M11 Ubuntu 24 支持在 `ubuntu24` 分支开发，PR #102 尚待评审/合并**。Windows 与 Ubuntu 共用仓库根 `mcp.config.json` 契约；服务仍由 Host 按需通过 stdio 拉起，控制面不托管服务。
+- Windows 快速上手：Windows 原生入口是 `scripts/mcpctl.ps1`，菜单 4 配置、5 Bootstrap、7 预检、6 Host 导出；首次运行可用 GitHub 专用 `mcp-github/setup-github-mcp.ps1` 安装经 SHA-256 校验的 `.exe`。依赖检查可单独运行 `scripts/bootstrap.ps1 -Check`（不修改环境），默认 Bootstrap 只创建缺失依赖，`-Rebuild` 会删除既有隔离环境。详见 [`docs/host/Host接入配置.md`](docs/host/Host接入配置.md)。
+- Ubuntu 24 快速上手：使用原生 Bash `scripts/mcpctl.sh config-wizard` → `config-check` → `bootstrap` → `preflight` → `host-export <Host 配置路径>`。可选 Python 安装入口 `python3 scripts/install.py check|install|test` 补充依赖检查/安装和结构/只读测试，不替代 Host 导出、预检。详见 [`docs/host/Ubuntu24-Host接入.md`](docs/host/Ubuntu24-Host接入.md)。PowerShell 指南适用于 Windows，不是 Ubuntu 的原生控制面。
+- 两端真实 API 测试只运行 `scripts/tests/cases/services.json` 的固定只读调用；结构/MCP initialize 探活不代表上游 API 调用成功，也不代表桌面 Host 集成已验收。目标环境仍需完成实际 Host 验收。
+- 两端都要求替换模板参考值；配置与凭证不得提交、输出到日志或放入 Host 配置。统一字段见 `docs/services/配置字段说明.md`。
 
 ## 五、安全提示
 
