@@ -3,7 +3,7 @@
 | 文档编号 | DOC-HOST-001 |
 |---|---|
 | 文档名称 | Host 接入配置 |
-| 版本 | v0.9.0 |
+| 版本 | v1.0.0 |
 | 状态 | 生效（A） |
 | 密级 | 内部 |
 | 作者 | zeek.zhao |
@@ -124,11 +124,40 @@ Windows 验证命令（只做结构检查，无真实配置调用）：
 
 ## 5. Magpie 网关模式（可选）
 
-Magpie（本机 MCP 网关，Windows 原生托盘程序）可以作为四个服务的**可选中间层**：它以命令模式登记同一组启动命令，统一拉起进程，再把工具转给各 agent 或持密钥的客户端。默认接入方式仍是第 1～3 节的 Host 直连（ADR-006）；网关模式是 ADR-008 定义的例外，按需选用。
+Magpie（本项目已验收的平台为 Windows 原生托盘程序）可以作为四个服务的**可选中间层**：在 Windows 上按命令模式登记启动命令，统一拉起进程，再把工具转给各 agent 或持密钥的客户端。默认接入方式仍是第 1～3 节的 Host 直连（ADR-006）；网关模式是 ADR-008 定义的例外，按需选用。Linux 路由 JSON 导出与 Magpie 客户端登记/运行是不同能力，后者当前未在 Ubuntu 验收；平台边界与共用配置条件见 §5.1。
 
-### 5.1 四条路由
+### 5.1 共用配置文件与跨平台路径条件
 
-仓库根的 `gateway.routes.sample.json` 是路由样例（`${MCP_SUITE_ROOT}` 为仓库根占位符，不含凭证与本机信息）；四条 `command` / `args` 与 `scripts/mcpctl.config.ps1` 的 `StartCommand` 一致，由 CI 校验（启动命令变更时样例必须同步）。**推荐用菜单 8 生成本机版本**（见 5.6）；手工登记时把 `${MCP_SUITE_ROOT}` 换成本机仓库绝对路径：
+四个服务的凭证和服务参数集中在一个 JSON 文件 `mcp.config.json` 中，配置结构不因操作系统而改变；由 Windows 或 Linux 启动器按 `services.gerrit`、`services.github`、`services.jenkins`、`services.atlassian` 读取对应段。仓库根中的 `mcp.config.sample.json` 是模板，字段与取值说明见 `docs/services/配置字段说明.md`。真实配置被 `.gitignore` 排除，不能提交到 Git，也不应通过网盘、邮件或其他未经批准的同步方式分发。
+
+**共用同一个文件的条件**：Windows 与 Linux 两端必须各自能访问到同一份受保护的 `mcp.config.json`，而且两边的 `MCP_SUITE_CONFIG` 都指向各自环境中该文件的实际路径。默认启动器按各自仓库根找 `mcp.config.json`；仅当配置位于默认仓库根以外时，才需要在两端分别设置 `MCP_SUITE_CONFIG`。它不是跨操作系统自动同步或远程共享机制；Windows 路径和 Linux 路径通常不同，必须分别设置。若两台机器不能安全访问同一文件，项目当前没有提供同步机制，应分别在本机生成/维护配置；如要自动同步，需要另行设计受控的秘密分发、权限与轮换方案。Linux 配置文件应限制为仅所有者读写（`0600`）；Windows 应使用仅当前用户/授权账户可读的本机 ACL。
+
+```text
+Windows Magpie MCP 条目：env.MCP_SUITE_CONFIG = C:\\本机实际路径\\ai-mcp\\mcp.config.json
+Linux MCP 客户端条目：env.MCP_SUITE_CONFIG = /本机实际路径/ai-mcp/mcp.config.json
+```
+
+以下操作以「两端已安全获得同一配置文件内容，但路径各自独立」为前提。配置格式为仓库根模板 `mcp.config.sample.json` 所示的 JSON（`configVersion: 1` 与四个服务段），两端必须使用相同结构；配置字段定义以 `docs/services/配置字段说明.md` 为准。配置文件中四服务段都必须保留；暂不用的服务将 `enabled` 设为 `false`。任何一端修改配置后，都应重新拉起对应 MCP 进程；Magpie 会复用已启动服务，需等待按需行为所述的空闲回收，或退出并重启 Magpie，之后新配置才会生效。不要把配置文件内容或任何凭证复制进 Magpie 路由、登记命令或 agent 配置。
+
+#### Windows：生成并登记 Magpie 路由
+
+Windows 原生 Magpie 的 CLI 命令形态已在 Magpie 0.1.4572 上实测。先在仓库根运行 `scripts\\mcpctl.bat`（或 `scripts\\mcpctl.ps1`），选择菜单 8 生成本机路由；若真实 `mcp.config.json` 不存在，先选择菜单 4 配置。生成器从服务注册表生成 `gateway.routes.json`，路由只含启动命令、参数和 `env.MCP_SUITE_CONFIG`，文件带本机绝对路径且已忽略，不要提交。按生成器提示在终端逐条执行 `magpie library mcp add ... --local ...` 命令；再按需执行 `magpie library mcp agents <服务名> <agent列表>` 进行分派。登记命令和 agent 分派是两个独立步骤。命令格式与可复制示例见 §5.2；优先直接使用生成器打印的命令，避免手工替换仓库路径。
+
+项目现有 Magpie 运行/验收依据针对 Windows 原生托盘程序；不能将这些命令、托盘行为或实测结果表述成 Linux Magpie 支持。
+
+#### Linux：当前仅支持路由 JSON 导出
+
+Ubuntu 控制入口是 `scripts/mcpctl.sh`。执行 `scripts/mcpctl.sh routes-export [输出路径]` 可生成四项服务的 Magpie 路由 JSON（默认仓库根 `gateway.routes.json`）；脚本固定使用 Linux 可执行路径/服务启动器，并把当前配置路径写入每条路由的 `env.MCP_SUITE_CONFIG`。例如在仓库根执行：
+
+```bash
+scripts/mcpctl.sh routes-export
+```
+
+该动作只导出本地 JSON，不会向 Magpie 登记、启动服务或验证调用；仓库当前记录明确说明 Ubuntu 上的 Magpie 桌面集成尚未实际验证。未找到可据以确认 Linux Magpie 客户端/CLI 可用或命令语法兼容的项目证据，因此**不要在 Ubuntu 上照搬 Windows 的 `magpie library mcp add` 命令，也不要声称已实现 Linux Magpie 登记、启动或路由调用**。若要支持 Linux 端 Magpie，需先确认该平台有可用客户端/CLI及其配置/登记格式，然后为 Linux 路由实现补齐一致性校验与实际验收（至少登记、MCP 握手、工具发现、固定只读调用、关闭/回收行为）；在这些事实确认之前，Ubuntu 路由输出只是待平台验收的 JSON 片段。
+
+### 5.2 Windows 路由格式与命令
+
+仓库根的 `gateway.routes.sample.json` 是路由样例（`${MCP_SUITE_ROOT}` 为仓库根占位符，不含凭证与本机信息）；四条 `command` / `args` 与 `scripts/mcpctl.config.ps1` 的 `StartCommand` 一致，由 CI 校验（启动命令变更时样例必须同步）。**推荐用菜单 8 生成本机版本**（见 §5.7）；手工登记时把 `${MCP_SUITE_ROOT}` 换成本机仓库绝对路径：
 
 | 服务名（固定，不加前缀） | command | args | env |
 |---|---|---|---|
@@ -151,14 +180,14 @@ magpie library mcp agents Gerrit <agent1,agent2,…>
 
 实测结果（2026-11-26，Magpie 0.1.4572，Windows 原生，本机）：四条登记成功；`env` 透传到启动器（四个启动器均因拿到 `MCP_SUITE_CONFIG` 而正常启动）；工具数 Gerrit 20 / GitHub 46 / Jenkins 14 / Atlassian 98；四条只读调用（`Gerrit__query_changes`、`GitHub__get_me`、`Jenkins__getJobs`、`Atlassian__jira_get_all_projects`）各成功一次。
 
-### 5.2 按需行为（与直连的差异）
+### 5.3 按需行为（与直连的差异）
 
 - 直连：Host 在首次需要时拉起对应服务，Host 退出后服务退出。
 - 网关：Magpie **按服务懒启动**。客户端接入网关、检索工具（`find_tools`）时不会启动任何服务进程；某个服务**第一次被调用**（`call_tool`）时才拉起该服务（实测：依次调用四个服务，服务进程数 0 → 5（Gerrit）→ 7（+GitHub）→ 8（+Jenkins）→ 10（+Atlassian））。会话结束后进程**不立即退出**，Magpie 复用它们供后续会话使用，**空闲约 10 分钟后回收**（实测：会话结束后空闲 568 秒时 10 个进程仍在，599 秒时全部退出）。这是 ADR-006「Host 直连、会话结束即退出」在回收时机上的例外（ADR-008），不是常驻。
 - 首次使用（Magpie 尚未缓存工具目录）时，`find_tools` 需要真实发现工具，四个服务会在检索阶段被逐个启动；之后检索走缓存。
 - 因此统一配置 `mcp.config.json` 修改后，需要让 Magpie 重新拉起服务（等空闲回收，或退出并重启 Magpie）才会生效。
 
-### 5.3 客户端（网关密钥）分组授权
+### 5.4 客户端（网关密钥）分组授权
 
 网关密钥用于给外部客户端发放受限访问，只在 Magpie 内创建与保管，不写入仓库。建议分组如下（**尚未创建**，待负责人按需执行；Atlassian 的范围收窄待确认）：
 
@@ -171,17 +200,17 @@ magpie library mcp agents Gerrit <agent1,agent2,…>
 
 规则：一律只读；写工具（`jira_create_issue`、`confluence_create_page`、`post_review_comment`、GitHub 写接口、`triggerBuild` 等）不给任何客户端。创建密钥时带 `--read-only`，并用 `magpie gateway-key mcp <密钥> <服务>/<工具>…` 逐工具放行。
 
-### 5.4 工具命名
+### 5.5 工具命名
 
 网关给每个工具加服务前缀：`<服务名>__<工具名>`（如 `Gerrit__query_changes`、`Jenkins__getJobs`）。agent 通过网关只看到两个元工具 `find_tools` 与 `call_tool`，按需检索与调用；四个服务共 178 个工具，加前缀后无同名项。
 
-### 5.5 回退到直连
+### 5.6 回退到直连
 
 - 撤下网关里的条目：`magpie library mcp off <服务名>`（设置保留，`magpie library mcp on <服务名>` 可恢复）；只从部分 agent 撤下用 `magpie library mcp agents <服务名> <agent,…|none>`。
 - 直连配置用 `scripts/mcpctl.ps1` 菜单 6 导出（第 3 节结构）。
 - 同一个 agent 不要对同一服务同时启用网关与直连，否则会出现两套同类工具。
 
-### 5.6 用菜单 8 生成本机路由
+### 5.7 用菜单 8 生成本机路由
 
 `scripts/mcpctl.ps1` 菜单 **8. 生成 Magpie 路由配置** 从注册表（`scripts/mcpctl.config.ps1` 的 `StartCommand`）生成本机可用的路由文件，唯一实现是 `scripts/lib/gateway-routes.ps1`：
 
@@ -189,7 +218,7 @@ magpie library mcp agents Gerrit <agent1,agent2,…>
 - 根路径取自 `Get-McpRepoRoot`（支持 `MCP_SUITE_ROOT`，见第 0 节）；仓库挪位置后重新生成即可，两份结果只有路径不同。
 - 已存在 `gateway.routes.json` 时：先与注册表比对并报告差异（例如手工改坏的 `args`），再选择 `[1] 覆盖` / `[2] 另存为 gateway.routes.<时间戳>.json` / `[3] 取消`；时间戳副本同样被 `.gitignore` 排除。
 - 写入前自检：四条路由必须与注册表 `StartCommand` 逐项一致，且不得出现凭证类字样；自检不过则列出原因、不写文件。
-- 生成后屏幕打印：文件路径、四条可直接粘贴到终端的登记命令（形式同 5.1，路径为真实路径）、`magpie library mcp agents` 分派提示、界面录入字段对照。
+- 生成后屏幕打印：文件路径、四条可直接粘贴到终端的登记命令（形式同 §5.2，路径为真实路径）、`magpie library mcp agents` 分派提示、界面录入字段对照。
 
 登记命令已在 Magpie 0.1.4572 上实测：逐条执行后四个服务可经网关调用（2026-11-26）。注意两点：
 
