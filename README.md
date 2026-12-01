@@ -15,6 +15,7 @@
 ### 给人看的工程文档（`docs/`）
 | 文档 | 路径 | 说明 |
 |---|---|---|
+| 平台验收状态 | 本节「当前阶段」及下方矩阵 | 快速区分 Windows、Ubuntu 22.04 当前观测、Ubuntu 24 正式验收与证据等级；详细步骤见对应 Host/验收文档 |
 | 文档管理规范 | `docs/00-文档管理规范.md` | 编号、版本、状态、目录与变更记录规则，新增文档前必读 |
 | 文档台账 | `docs/01-文档台账.md` | 全部文档的登记清单（编号、版本、状态、路径、负责人） |
 | 项目计划书 | `docs/planning/项目计划书.md` | 背景、目标、约束、选型、范围 |
@@ -76,11 +77,24 @@ ai-mcp/
 
 ## 四、当前阶段
 
-- 阶段：**M0–M10 的历史范围与验收状态见任务记录；M11 Ubuntu 24 支持在 `ubuntu24` 分支开发，PR #102 尚待评审/合并**。Windows 与 Ubuntu 共用仓库根 `mcp.config.json` 契约；服务仍由 Host 按需通过 stdio 拉起，控制面不托管服务。
+- 阶段：**M0–M10 的历史范围与验收状态见任务记录；M11 Ubuntu 24 平台支持已通过 PR #102 合并至 `main`**。Ubuntu 24 实现与文档已合并，但真实 Ubuntu 24 Host/上游验收仍需按任务记录完成。Windows 与 Ubuntu 共用仓库根 `mcp.config.json` 契约；服务仍由 Host 按需通过 stdio 拉起，控制面不托管服务。
 - Windows 快速上手：Windows 原生入口是 `scripts/mcpctl.ps1`，菜单 4 配置、5 Bootstrap、7 预检、6 Host 导出；首次运行可用 GitHub 专用 `mcp-github/setup-github-mcp.ps1` 安装经 SHA-256 校验的 `.exe`。依赖检查可单独运行 `scripts/bootstrap.ps1 -Check`（不修改环境），默认 Bootstrap 只创建缺失依赖，`-Rebuild` 会删除既有隔离环境。详见 [`docs/host/Host接入配置.md`](docs/host/Host接入配置.md)。
 - Ubuntu 24 快速上手：使用原生 Bash `scripts/mcpctl.sh config-wizard` → `config-check` → `bootstrap` → `preflight` → `host-export <Host 配置路径>`。可选 Python 安装入口 `python3 scripts/install.py check|install|test` 补充依赖检查/安装和结构/只读测试，不替代 Host 导出、预检。详见 [`docs/host/Ubuntu24-Host接入.md`](docs/host/Ubuntu24-Host接入.md)。PowerShell 指南适用于 Windows，不是 Ubuntu 的原生控制面。
-- 两端真实 API 测试只运行 `scripts/tests/cases/services.json` 的固定只读调用；结构/MCP initialize 探活不代表上游 API 调用成功，也不代表桌面 Host 集成已验收。目标环境仍需完成实际 Host 验收。
-- 两端都要求替换模板参考值；配置与凭证不得提交、输出到日志或放入 Host 配置。统一字段见 `docs/services/配置字段说明.md`。
+- 验证层级必须分别记录：结构校验 → MCP `initialize` → `tools/list` → 真实上游只读 API → 目标 OS/Host 集成 → Magpie agent/router 与进程生命周期。前一层通过不代表后一层通过；真实 API 测试仅运行 `scripts/tests/cases/services.json` 声明的固定只读调用。
+
+| 平台/范围 | 当前证据 | 尚未证明 |
+|---|---|---|
+| Windows | 仓库保留 PowerShell / `.bat` 原生入口；Magpie 0.1.4572 的 2026-11-26 记录包含四服务登记、工具发现及固定只读调用 | 本轮未在 Windows 实机复跑；以对应 Host 验收记录为准 |
+| Ubuntu 22.04（本机观测） | Magpie CLI 0.1.5052 登记四项本机 stdio MCP 并分配给 DSH；直接 stdio：GitHub `get_me`、Jenkins `getJobs`、Atlassian `jira_get_all_projects` 通过 | 没有图形会话；未做 Magpie agent/router E2E 或进程生命周期验收；Gerrit `query_changes` 报 `curl command failed with exit code 60`，原因未确认 |
+| Ubuntu 24（目标平台） | 代码与结构性 CI 已合并至 `main`（PR #102） | 真实 Ubuntu 24 Host/上游、Magpie agent/router 与进程生命周期尚待按任务清单验收 |
+
+- 配置与凭证不得提交、输出到日志或放入 Host 配置。统一字段见 `docs/services/配置字段说明.md`；平台接入步骤见 [`docs/host/Host接入配置.md`](docs/host/Host接入配置.md) 与 [`docs/host/Ubuntu24-Host接入.md`](docs/host/Ubuntu24-Host接入.md)，待执行验收见 [`docs/operations/任务清单.md`](docs/operations/任务清单.md)。
+
+## 变更记录
+
+| 版本 | 日期 | 变更摘要 | 关联 |
+|---|---|---|---|
+| v1.5.0 | 2026-11-30 | 增加平台与验证层级状态矩阵，指向平台 Host 文档、服务验证说明与当前任务清单 | T1 文档导航与状态分层 |
 
 ## 五、安全提示
 
