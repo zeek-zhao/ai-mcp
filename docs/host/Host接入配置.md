@@ -3,7 +3,7 @@
 | 文档编号 | DOC-HOST-001 |
 |---|---|
 | 文档名称 | Host 接入配置 |
-| 版本 | v1.0.0 |
+| 版本 | v1.1.0 |
 | 状态 | 生效（A） |
 | 密级 | 内部 |
 | 作者 | zeek.zhao |
@@ -12,6 +12,16 @@
 | 关联里程碑 | M3（导出能力）、M5–M8（回填真实命令）、M10、统一配置改造、Magpie 网关接入、环境变量与工作流 |
 | 评审人 | 自审 |
 | 存放路径 | `docs/host/Host接入配置.md` |
+
+> **阅读范围**：第 1 节是 Windows PowerShell 快速上手；Ubuntu 24 原生 Bash 步骤见 [`Ubuntu24-Host接入.md`](Ubuntu24-Host接入.md)。本文件第 5 节另记录 Magpie 网关模式，其中包含 Ubuntu 22.04 本机 CLI 观测；该观测不等于 Ubuntu 24 Host 验收。服务 API 与各层验证状态见 [`服务接入说明.md`](../services/服务接入说明.md) 和 [`任务清单.md`](../operations/任务清单.md)。
+>
+> | 范围 | 已有证据 | 未覆盖/未通过 |
+> |---|---|---|
+> | Windows | PowerShell / `.bat` 流程有仓库实现；Magpie 0.1.4572 的 2026-11-26 登记与调用记录 | 当前执行会话未在 Windows 实机复跑 |
+> | Ubuntu 22.04 | Magpie CLI 0.1.5052 已登记四服务并分配 DSH；直接 stdio 的 GitHub/Jenkins/Atlassian 固定只读调用通过 | 无图形会话；未做 Magpie agent/router E2E 和进程回收验收；Gerrit `query_changes` TLS/curl exit 60 |
+> | Ubuntu 24 | Bash 控制面与结构性 CI 已合入 | 真实目标机 Host/上游、Magpie agent/router、进程生命周期仍待验收 |
+>
+> 统一按证据分层：结构校验 → MCP `initialize` → `tools/list` → 真实上游只读 API → 目标 OS/Host 集成 → Magpie agent/router 与进程生命周期；不得用较低层通过替代较高层结论。
 
 > 模型一（ADR-006）：四个服务在 Host 中分别注册为独立 MCP 条目，由 Host 按需 stdio 拉起；mcpctl 菜单 6「导出 Host 配置」可生成本机可用的配置片段（command / args / env 为本机绝对路径，不含明文凭证；统一配置中已禁用的服务不导出）。示例中的路径为示意结构，实际值以本机导出结果为准。配置读取约定见 ADR-007：启动器通过 `env.MCP_SUITE_CONFIG` 找到仓库根统一配置 `mcp.config.json`。
 
@@ -238,4 +248,5 @@ magpie library mcp agents Gerrit <agent1,agent2,…>
 | v0.7.0 | 2026-11-26 | zeek.zhao | 新增第 0 节「路径解析优先级」：`MCP_SUITE_CONFIG` > `MCP_SUITE_ROOT` > 脚本位置推断；`MCP_SUITE_ROOT` 无效时不回退、两句报错原文与清除命令；设置方法、生效确认与 CI 校验说明 | 环境变量与工作流（T-ENV-01，Issue #89） |
 | v0.8.0 | 2026-11-26 | zeek.zhao | 新增 6.6「用菜单 8 生成本机路由」：生成位置与格式、已存在时的三种选择、写入前自检、四条登记命令（Magpie 不允许重名登记、重新登记后需重新分派 agent）、`${MCP_SUITE_ROOT}` 登记阶段不展开的实测结论与运行时验证步骤；4.1 样例占位符改为 `${MCP_SUITE_ROOT}`，登记命令改为实测可用的写法 | 环境变量与工作流（T-ENV-02） |
 | v0.9.0 | 2026-11-30 | zeek.zhao | 新增 Windows PowerShell 快速上手，明确菜单流程、依赖准备、GitHub 安装器、只读结构测试及未在 Windows 实机执行的限制；链接 Ubuntu 24 原生 Bash 指引 | M11、Issue #101；双平台使用说明
-| v1.0.0 | 2026-11-30 | zeek.zhao | 补充共用配置文件的安全条件、本机 Magpie Linux CLI 登记步骤与只读验证结果；区分 Ubuntu 22.04 当前验证和 Ubuntu 24 尚待验收的范围，并记录 Gerrit TLS 失败 | M11；PR #102；本机 Magpie 配置
+| v1.0.0 | 2026-11-30 | zeek.zhao | 补充共用配置文件的安全条件、本机 Magpie Linux CLI 登记步骤与只读验证结果；区分 Ubuntu 22.04 当前验证和 Ubuntu 24 尚待验收的范围，并记录 Gerrit TLS 失败 | M11；PR #102；本机 Magpie 配置 |
+| v1.1.0 | 2026-11-30 | zeek.zhao | 在文档开头增加平台范围、证据层级速览及服务说明/验收任务导航，明确 Windows、Ubuntu 22.04 本机观测与 Ubuntu 24 目标验收不可混同 | T1 文档导航与状态分层 |
