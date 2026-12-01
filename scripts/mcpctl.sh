@@ -16,7 +16,7 @@ MCP 服务总控（Ubuntu 24）
   config-check         检查统一配置结构和服务就绪状态
   host-export [path]   导出不含凭证的 Host stdio 配置片段
   routes-export [path] 生成本地 Magpie 路由 JSON
-  bootstrap [--check|--rebuild] 检查、初始化或重建服务依赖
+  bootstrap [--check|--rebuild] [--service <Id|配置段>] 检查、初始化或重建服务依赖
   preflight [--heal]   执行预检并保存无凭证摘要；--heal 显式确认 Bootstrap
   setup-github         安装并校验官方 Linux GitHub MCP 二进制
   new-service          交互式生成 MCP 服务骨架
@@ -376,12 +376,31 @@ routes_export() {
 }
 
 bootstrap() {
-  local mode="${1:-}"; shift || true
-  [[ $# -eq 0 ]] || { fail "未知 Bootstrap 选项：$1"; return 3; }
+  local mode="" selector=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --check|--rebuild)
+        [[ -z "$mode" ]] || { fail "Bootstrap 模式重复指定：$1 与 $mode"; return 3; }
+        mode="$1"; shift;;
+      --service)
+        [[ $# -ge 2 ]] || { fail "--service 需要服务 Id 或配置段名"; return 3; }
+        selector="$2"; shift 2;;
+      *) fail "未知 Bootstrap 选项：$1"; return 3;;
+    esac
+  done
   [[ "$mode" == "" || "$mode" == --check || "$mode" == --rebuild ]] || { fail "未知 Bootstrap 选项：$mode"; return 3; }
   need_cmd python3 || return 2; need_cmd node || return 2; need_cmd npm || return 2
-  local i id stack
-  for i in "${!service_ids[@]}"; do
+  local i id stack index
+  local -a targets=()
+  if [[ -n "$selector" ]]; then
+    for index in "${!service_ids[@]}"; do
+      [[ "${service_ids[$index]}" == "$selector" || "${config_keys[$index]}" == "$selector" ]] && targets+=("$index")
+    done
+    if [[ ${#targets[@]} -eq 0 ]]; then fail "未知服务：$selector"; return 3; fi
+  else
+    targets=("${!service_ids[@]}")
+  fi
+  for i in "${targets[@]}"; do
     id="${service_ids[$i]}"; stack="${stacks[$i]}"
     if [[ "$stack" == python ]]; then
       if [[ "$mode" == --check ]]; then [[ -x "$ROOT/$id/venv/bin/python" ]] && log "$id Python venv 已就绪" || log "$id Python venv 缺失"; continue; fi
@@ -396,7 +415,7 @@ bootstrap() {
   done
   if [[ "$mode" == --check ]]; then return 0; fi
   local key script
-  for i in "${!service_ids[@]}"; do
+  for i in "${targets[@]}"; do
     stack="${stacks[$i]}"
     [[ "$stack" == binary ]] || continue
     key="${config_keys[$i]}"; script="$ROOT/mcp-$key/setup-$key-mcp.sh"

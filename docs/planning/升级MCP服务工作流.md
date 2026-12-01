@@ -1,14 +1,14 @@
-﻿# 升级 MCP 服务工作流
+# 升级 MCP 服务工作流
 
 | 文档编号 | DOC-PLAN-004 |
 |---|---|
 | 文档名称 | 升级 MCP 服务工作流 |
-| 版本 | v1.0.0 |
+| 版本 | v1.1.0 |
 | 状态 | 生效（A） |
 | 密级 | 内部 |
 | 作者 | zeek.zhao |
 | 创建日期 | 2026-11-26 |
-| 最后更新 | 2026-11-26 |
+| 最后更新 | 2026-12-01 |
 | 关联里程碑 | M5–M10、环境变量与工作流 |
 | 评审人 | 自审 |
 | 存放路径 | `docs/planning/升级MCP服务工作流.md` |
@@ -24,6 +24,7 @@
 - 工具数在三处必须一致：`scripts/tests/cases/services.json` 的 `expectedTools`、工具快照 `scripts/tests/tools-snapshot/<Id>.json` 的 `toolCount`、`docs/services/服务接入说明.md` 中的工具数。CI 的结构模式校验前两者。
 - 快照与用例不含凭证与实例信息，可以入库；真实只读调用的结果只写进验收记录的「执行记录」。
 - 基线：开始升级前，main 上该服务应满足 `scripts\tests\run-tests.bat --service <Id> --diff` 退出码 0（当前工具与快照无差异）。main 上的快照就是本次升级的对比基线，不必另存。
+- 平台口径：本文命令按 Windows（`.ps1`/`.bat`）与 Ubuntu（`mcpctl.sh`/`install.py`/`run-tests.sh`）双平台给出或对照；Ubuntu 上把测试命令 `scripts\tests\run-tests.bat` 换成 `scripts/tests/run-tests.sh`，其余参数不变。
 
 ---
 
@@ -65,9 +66,11 @@
 ### 第 3 步：重装该服务依赖
 
 - **目的**：让本机的依赖目录与新的锁版本一致。
-- **操作**：`scripts\bootstrap.ps1 -Rebuild -Code <服务代号>`（服务代号见 `scripts/mcpctl.config.ps1`；也可以在 `scripts\mcpctl.ps1` 的菜单 5 中选择重建）。
-- **完成判据**：结果表中该服务为「已创建」；`scripts\bootstrap.ps1 -Check` 显示「已就绪」。
-- **失败时**：例如版本号不存在，结果为「失败 依赖安装失败。下一步：检查网络与 requirements.txt 后重跑（或 -Rebuild 重建）」。回到第 2 步核对版本号与可用性，修正后**仍然用 `-Rebuild` 重跑**。安装失败后不要直接重跑不带 `-Rebuild` 的命令：已建好的环境会被判为「已就绪」而不再安装（DEV-019）。
+- **操作**：
+  - Windows：`scripts\bootstrap.ps1 -Rebuild -Code <服务代号>`（服务代号见 `scripts/mcpctl.config.ps1`；也可以在 `scripts\mcpctl.ps1` 的菜单 5 中选择重建）。
+  - Ubuntu：`scripts/mcpctl.sh bootstrap --rebuild --service <服务Id|配置段>`（服务 Id 如 `mcp-gerrit`，配置段名如 `gerrit`）；只查就绪用 `scripts/mcpctl.sh bootstrap --check --service <选择器>`；备选 `python3 scripts/install.py install --service <服务Id>`（安装）与 `python3 scripts/install.py check --service <服务Id>`（检查）。不带 `--service` 时作用于全部服务，升级单个服务时务必带选择器。
+- **完成判据**：结果表中该服务为「已创建」；`scripts\bootstrap.ps1 -Check` 显示「已就绪」（Ubuntu：`bootstrap --check --service <选择器>` 显示「已就绪」）。
+- **失败时**：例如版本号不存在，结果为「失败 依赖安装失败。下一步：检查网络与 requirements.txt 后重跑（或 -Rebuild 重建）」。回到第 2 步核对版本号与可用性，修正后**仍然用 `-Rebuild`（Ubuntu：带同一选择器的 `--rebuild`）重跑**。安装失败后不要直接重跑不带 `-Rebuild` 的命令：已建好的环境会被判为「已就绪」而不再安装（DEV-019）。
 - **涉及文件**：依赖目录不入库（`.gitignore` 已排除）。
 
 ### 第 4 步：对比升级前后的工具
@@ -136,10 +139,10 @@
 升级合入后发现问题，按下面三步回滚（新开 PR，不强推、不改写 main 历史）：
 
 1. **回退版本提交**：`git revert <版本提交>`。Squash 合并的 PR 回退该 PR 的合并提交即可；回退后锁文件、用例期望数与工具快照一并回到升级前。
-2. **重建依赖**：`scripts\bootstrap.ps1 -Rebuild -Code <服务代号>`。必须带 `-Rebuild`，否则已存在的依赖目录不会被重装（DEV-019）。
-3. **重跑快照对比**：`scripts\tests\run-tests.bat --service <Id> --diff` 退出码 0（当前工具与还原后的快照一致），再跑 `scripts\tests\run-tests.bat --service <Id>` 退出码 0。
+2. **重建依赖**：`scripts\bootstrap.ps1 -Rebuild -Code <服务代号>`（Ubuntu：`scripts/mcpctl.sh bootstrap --rebuild --service <服务Id|配置段>`）。必须带 `-Rebuild`（Ubuntu：`--rebuild`），否则已存在的依赖目录不会被重装（DEV-019）。
+3. **重跑快照对比**：`scripts\tests\run-tests.bat --service <Id> --diff` 退出码 0（当前工具与还原后的快照一致），再跑 `scripts\tests\run-tests.bat --service <Id>` 退出码 0（Ubuntu：同参数换 `scripts/tests/run-tests.sh`）。
 
-升级进行到一半失败（第 3 步安装失败或第 4 步拉不起服务）：把锁文件改回原版本，`-Rebuild` 重建，然后重跑 `--diff` 确认无差异。不要把装不上的版本留在分支里提交。
+升级进行到一半失败（第 3 步安装失败或第 4 步拉不起服务）：把锁文件改回原版本，`-Rebuild`（Ubuntu：带同一选择器的 `--rebuild`）重建，然后重跑 `--diff` 确认无差异。不要把装不上的版本留在分支里提交。
 
 ---
 
@@ -173,3 +176,4 @@
 | 版本 | 日期 | 变更人 | 变更摘要 | 原因/关联条目 |
 |---|---|---|---|---|
 | v1.0.0 | 2026-11-26 | zeek.zhao | 首次建立升级 MCP 服务工作流：8 步（目的、操作、完成判据、涉及文件）、差异处理表、回滚路径、CI 规则与演练记录 | 升级服务工作流（T-FLOW-02，Issue #97 / PR #98） |
+| v1.1.0 | 2026-12-01 | zeek.zhao | 第 1 节增加平台口径说明；第 3 步与回滚路径补充 Ubuntu 命令（`mcpctl.sh bootstrap --check/--rebuild --service`、`install.py --service`），升级单个服务在两平台均可执行；完成判据与失败重跑规则补 Ubuntu 对应形式 | P3 单服务升级流程；Issue #105 |
