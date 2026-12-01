@@ -12,6 +12,11 @@ bash -n "$CTL" "$ROOT/scripts/gateway-routes.sh" "$ROOT/mcp-github/setup-github-
 "$CTL" --help >/dev/null
 "$CTL" config-check >/dev/null 2>&1 && fail 'config-check must report absent local configuration as blocked' || [[ $? -eq 2 ]] || fail 'config-check expected exit 2 without config'
 "$CTL" bootstrap --unsupported >/dev/null 2>&1 && fail 'bootstrap must reject unknown options' || [[ $? -eq 3 ]] || fail 'bootstrap invalid option expected exit 3'
+"$CTL" bootstrap --check --service gerrit >/dev/null
+"$CTL" bootstrap --check --service mcp-github >/dev/null
+"$CTL" bootstrap --check --service nosuch >/dev/null 2>&1 && fail 'bootstrap must reject unknown --service selector' || [[ $? -eq 3 ]] || fail 'bootstrap unknown selector expected exit 3'
+"$CTL" bootstrap --service >/dev/null 2>&1 && fail 'bootstrap --service requires a value' || [[ $? -eq 3 ]] || fail 'bootstrap --service missing value expected exit 3'
+"$CTL" bootstrap --check --rebuild >/dev/null 2>&1 && fail 'bootstrap must reject duplicate mode flags' || [[ $? -eq 3 ]] || fail 'bootstrap duplicate mode expected exit 3'
 "$CTL" routes-export "$TMP/routes.json" >/dev/null
 python3 - "$TMP/routes.json" <<'PY'
 import json, sys

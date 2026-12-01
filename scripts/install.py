@@ -43,6 +43,7 @@ def load_registry() -> dict[str, dict]:
 SERVICES_BY_KEY = load_registry()
 SERVICES = tuple(SERVICES_BY_KEY)
 SERVICE_IDS = tuple(svc["id"] for svc in SERVICES_BY_KEY.values())
+SERVICE_KEY_BY_ID = {svc["id"]: key for key, svc in SERVICES_BY_KEY.items()}
 
 
 def run(args: list[str], *, cwd: Path = ROOT, check: bool = True) -> int:
@@ -152,7 +153,7 @@ def install_binary(service: str) -> None:
     run(["bash", str(script)])
 
 
-def install_all() -> None:
+def install_all(targets: tuple[str, ...] | None = None) -> None:
     if platform.system() not in ("Linux", "Windows"):
         raise RuntimeError(f"当前平台未声明支持：{platform.system()}")
     if not shutil.which("node") and not shutil.which("node.exe"):
@@ -160,6 +161,8 @@ def install_all() -> None:
     if not shutil.which("python3") and not shutil.which("python") and not shutil.which("python.exe"):
         raise RuntimeError("找不到 Python；请安装 Python 3 并确认其在 PATH。")
     for key, svc in SERVICES_BY_KEY.items():
+        if targets is not None and key not in targets:
+            continue
         stack = svc.get("stack")
         if stack == "python":
             install_python(key)
@@ -187,13 +190,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="MCP Ubuntu/Windows 隔离依赖安装、配置检查与只读测试")
     parser.add_argument("command", choices=("check", "install", "test", "all"), help="check=仅检查，install=依赖安装，test=只读用例，all=安装后检查")
     parser.add_argument("--config", help="统一配置路径；不传时使用 MCP_SUITE_CONFIG 或仓库根 mcp.config.json")
-    parser.add_argument("--service", choices=SERVICE_IDS)
+    parser.add_argument("--service", choices=SERVICE_IDS, help="仅针对指定服务安装/检查/测试")
     parser.add_argument("--timeout-ms", type=int, default=12000)
     parser.add_argument("--structural", action="store_true", help="仅运行不触网的结构检查")
     args = parser.parse_args()
-    cfg = config_path(args.config)
     if args.timeout_ms < 1000 or args.timeout_ms > 120000:
         parser.error("--timeout-ms 必须在 1000 到 120000 之间")
+    target_key = SERVICE_KEY_BY_ID.get(args.service) if args.service else None
+    targets = (target_key,) if target_key else None
+    cfg = config_path(args.config)
     if args.command == "check":
         runtime_missing = False
         if shutil.which("node") is None and shutil.which("node.exe") is None:
@@ -205,6 +210,8 @@ def main() -> int:
         config_ok = check_config(cfg)
         deps_ready = True
         for service, path in dependency_paths():
+            if targets is not None and service not in targets:
+                continue
             status = "就绪" if path.exists() else "缺失"
             print(f"[依赖] {service}: {status}")
             deps_ready = deps_ready and path.exists()
@@ -222,11 +229,13 @@ def main() -> int:
             return 2
         return test(cfg, args.service, args.timeout_ms)
     if args.command in ("install", "all"):
-        install_all()
+        install_all(targets)
     if args.command == "all":
         config_ok = check_config(cfg)
         deps_ready = True
         for service, path in dependency_paths():
+            if targets is not None and service not in targets:
+                continue
             ready = path.exists()
             status = "就绪" if ready else "缺失"
             print(f"[依赖] {service}: {status}")

@@ -93,6 +93,58 @@ class InstallerUnitTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "services"):
                     installer.load_registry()
 
+    def test_service_filter_maps_ids_to_keys(self) -> None:
+        self.assertEqual(
+            installer.SERVICE_KEY_BY_ID,
+            {
+                "mcp-gerrit": "gerrit",
+                "mcp-github": "github",
+                "mcp-jenkins": "jenkins",
+                "mcp-atlassian": "atlassian",
+            },
+        )
+
+    def test_install_all_targets_filter_to_requested_service(self) -> None:
+        calls: list[str] = []
+        with patch.object(installer, "install_python", side_effect=lambda key: calls.append(f"python:{key}")):
+            with patch.object(installer, "install_node", side_effect=lambda key: calls.append(f"node:{key}")):
+                with patch.object(installer, "install_binary", side_effect=lambda key: calls.append(f"binary:{key}")):
+                    installer.install_all(("gerrit",))
+        self.assertEqual(calls, ["python:gerrit"])
+        calls.clear()
+        with patch.object(installer, "install_python", side_effect=lambda key: calls.append(f"python:{key}")):
+            with patch.object(installer, "install_node", side_effect=lambda key: calls.append(f"node:{key}")):
+                with patch.object(installer, "install_binary", side_effect=lambda key: calls.append(f"binary:{key}")):
+                    installer.install_all()
+        self.assertEqual(
+            calls,
+            ["python:gerrit", "binary:github", "node:jenkins", "python:atlassian"],
+        )
+
+    def test_check_service_flag_limits_dependency_rows(self) -> None:
+        paths = (("gerrit", Path("/deps/gerrit-missing")), ("github", Path("/deps/github-present")))
+        exists_by_name = {"gerrit-missing": False, "github-present": True}
+
+        def fake_exists(self: Path) -> bool:
+            return exists_by_name.get(self.name, True)
+
+        with patch.object(sys, "argv", ["install.py", "check", "--service", "mcp-github"]):
+            with patch.object(installer.shutil, "which", return_value="/usr/bin/fake"):
+                with patch.object(installer, "config_path", return_value=Path("/config")):
+                    with patch.object(installer, "check_config", return_value=True):
+                        with patch.object(installer, "dependency_paths", return_value=paths):
+                            with patch.object(Path, "exists", autospec=True, side_effect=fake_exists):
+                                with patch("builtins.print"):
+                                    self.assertEqual(installer.main(), 0)
+        with patch.object(sys, "argv", ["install.py", "check"]):
+            with patch.object(installer.shutil, "which", return_value="/usr/bin/fake"):
+                with patch.object(installer, "config_path", return_value=Path("/config")):
+                    with patch.object(installer, "check_config", return_value=True):
+                        with patch.object(installer, "dependency_paths", return_value=paths):
+                            with patch.object(Path, "exists", autospec=True, side_effect=fake_exists):
+                                with patch("builtins.print"):
+                                    self.assertEqual(installer.main(), 2)
+
     def test_install_refuses_missing_ensurepip_before_creating_venv(self) -> None:
         req = installer.ROOT / "mcp-gerrit" / "requirements.txt"
         venv = installer.ROOT / "mcp-gerrit" / "venv"
