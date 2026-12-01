@@ -8,12 +8,15 @@ OUT="${1:-$ROOT/gateway.routes.json}"
 python3 - "$ROOT" "$CONFIG" "$OUT" <<'PY'
 import json, os, sys, tempfile
 root, config, target = sys.argv[1:]
-entries=[("mcp-gerrit","Gerrit","python",["mcp-gerrit/venv/bin/python","mcp-gerrit/launcher.py"]),("mcp-github","GitHub","node",["node","mcp-github/launcher.mjs"]),("mcp-jenkins","Jenkins","node",["node","mcp-jenkins/launcher.mjs"]),("mcp-atlassian","Atlassian","python",["mcp-atlassian/venv/bin/python","mcp-atlassian/launcher.py"])]
+# 服务清单与启动命令来自 Linux 注册表单一数据源；本脚本不再硬编码服务条目。
+with open(os.path.join(root, "scripts", "lib", "services.json"), encoding="utf-8") as f:
+    services=json.load(f)["services"]
 servers={}
-for sid,name,kind,parts in entries:
-    command=parts[0] if kind=="node" else os.path.join(root,parts[0])
-    args=[os.path.join(root,parts[1])]
-    servers[name]={"command":command,"args":args,"env":{"MCP_SUITE_CONFIG":os.path.realpath(config)}}
+for svc in services:
+    command, launcher = svc["startCommand"]
+    command=command if "/" not in command else os.path.join(root,command)
+    args=[os.path.join(root,launcher)]
+    servers[svc["gatewayName"]]={"command":command,"args":args,"env":{"MCP_SUITE_CONFIG":os.path.realpath(config)}}
 doc={"mcpServers":servers}
 text=json.dumps(doc,ensure_ascii=False,indent=2)+"\n"
 for banned in ("token","pat","password","secret","api key"):

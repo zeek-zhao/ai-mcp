@@ -1,14 +1,14 @@
-﻿# 新增 MCP 服务工作流
+# 新增 MCP 服务工作流
 
 | 文档编号 | DOC-PLAN-003 |
 |---|---|
 | 文档名称 | 新增 MCP 服务工作流 |
-| 版本 | v1.1.0 |
+| 版本 | v1.2.0 |
 | 状态 | 生效（A） |
 | 密级 | 内部 |
 | 作者 | zeek.zhao |
 | 创建日期 | 2026-11-26 |
-| 最后更新 | 2026-11-26 |
+| 最后更新 | 2026-12-01 |
 | 关联里程碑 | M5–M10、环境变量与工作流 |
 | 评审人 | 自审 |
 | 存放路径 | `docs/planning/新增MCP服务工作流.md` |
@@ -78,10 +78,10 @@
   - 以真实配置启动：`scripts\tests\run-tests.bat --service <Id>` 握手成功。
 - **涉及文件**：`<Id>/launcher.py|launcher.mjs`；参考实现 `mcp-gerrit/launcher.py`、`mcp-jenkins/launcher.mjs`、`mcp-atlassian/launcher.py`。
 
-### 第 4 步：注册表
+### 第 4 步：注册表（双平台）
 
 - **目的**：`mcpctl` 与各脚本通过注册表找到服务，不在别处写死服务清单。
-- **操作**：把脚手架打印的条目追加到 `scripts/mcpctl.config.ps1` 的 `$script:McpServices` 末尾，字段与对齐写法保持一致：
+- **操作 1（Windows）**：把脚手架打印的条目追加到 `scripts/mcpctl.config.ps1` 的 `$script:McpServices` 末尾，字段与对齐写法保持一致：
 
   ```powershell
       @{
@@ -98,8 +98,24 @@
 
   - `Code` 取下一个未占用的字母；`ConfigKey` 是统一配置里 `services` 下的段名，不得与已有服务重复。
   - `StartCommand` 约定：Python 服务用 `<Id>/venv/Scripts/python.exe` + `<Id>/launcher.py`；Node 服务用 `node` + `<Id>/launcher.mjs`；二进制服务用可执行文件名并补 `BinaryPath`。
-- **完成判据**：注册表自检通过（CI「PowerShell 脚本语法解析」步骤输出「注册表自检通过」）；`scripts\mcpctl.ps1` 菜单 1 的诊断列表里有该服务。
-- **涉及文件**：`scripts/mcpctl.config.ps1`。
+- **操作 2（Linux/Bash）**：在 `scripts/lib/services.json` 的 `services` 数组末尾追加同一条服务（Linux 唯一数据源；`mcpctl.sh`、`gateway-routes.sh`、`install.py`、Node 自检器一律读取本文件）：
+
+  ```json
+  {
+    "id": "mcp-xxx",
+    "configKey": "xxx",
+    "displayName": "显示名",
+    "gatewayName": "Xxx",
+    "stack": "python",
+    "startCommand": ["mcp-xxx/venv/bin/python", "mcp-xxx/launcher.py"]
+  }
+  ```
+
+  - `id` 必须等于 `mcp-<configKey>`；`stack` 取 `python|node|binary`（`binary` 需另加 `binaryPath`，如 `mcp-github/bin/github-mcp-server`）。
+  - Linux `startCommand` 用 POSIX 形态：Python 服务 `mcp-xxx/venv/bin/python` + `mcp-xxx/launcher.py`；Node 服务 `node` + `mcp-xxx/launcher.mjs`；`gatewayName` 与第 7 步 Windows 路由名表的服务名一致。
+  - 两平台注册表的 `id / configKey / stack / 启动器相对路径 / Magpie 服务名` 必须逐条一致：CI「新增服务一致性检查」与 Node 结构自检（`--structural`）会双向比对，任何一侧漏登记或多出都会报错。
+- **完成判据**：注册表自检通过（CI「PowerShell 脚本语法解析」步骤输出「注册表自检通过」）；`scripts\mcpctl.ps1` 菜单 1 的诊断列表里有该服务；`node scripts/tests/lib/mcp-stdio-test.mjs --structural` 通过（含跨平台一致性比对）。
+- **涉及文件**：`scripts/mcpctl.config.ps1`、`scripts/lib/services.json`。
 
 ### 第 5 步：统一配置（模板、Schema、字段说明）
 
@@ -159,7 +175,7 @@
 
 ## 3. 一致性检查覆盖范围
 
-CI 步骤「新增服务一致性检查」以注册表为准，逐条服务核对下表；报错形如 `mcp-xxx（配置段 xxx）第 N 步未完成：<缺什么>`，多出未注册服务的配置段、用例或样例条目也会报错。
+CI 步骤「新增服务一致性检查」以双平台注册表（Windows `scripts/mcpctl.config.ps1`、Linux `scripts/lib/services.json`）为准，逐条服务核对下表并做两平台逐字段一致性比对；报错形如 `mcp-xxx（配置段 xxx）第 N 步未完成：<缺什么>`，多出未注册服务的配置段、用例或样例条目也会报错。
 
 | 步骤 | 检查点 |
 |---|---|
@@ -178,3 +194,4 @@ CI 步骤「新增服务一致性检查」以注册表为准，逐条服务核�
 |---|---|---|---|---|
 | v1.0.0 | 2026-11-26 | zeek.zhao | 首次建立新增 MCP 服务工作流：10 步（目的、操作、完成判据、涉及文件）、一致性检查覆盖范围 | 新增服务工作流（T-FLOW-01，Issue #95 / PR #96） |
 | v1.1.0 | 2026-11-26 | zeek.zhao | 第 8 步增加生成第一份工具快照（`--snapshot`）与无差异判据（`--diff`）；覆盖范围表第 8 步注明快照校验所在步骤 | 升级 MCP 服务工作流（T-FLOW-02，Issue #97 / PR #98） |
+| v1.2.0 | 2026-12-01 | zeek.zhao | 第 4 步改为双平台注册表：新增 Linux 侧 `scripts/lib/services.json` 条目规范（JSON 字段、`id==mcp-<configKey>`、POSIX startCommand、`gatewayName` 对齐第 7 步）与两平台逐字段一致性要求；完成判据增加 Node `--structural` 跨平台比对；涉及文件补 `scripts/lib/services.json` | P2 安全去重（服务注册表单一数据源与跨平台一致性契约） |

@@ -17,9 +17,32 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_ENV = "MCP_SUITE_CONFIG"
-SERVICES = ("gerrit", "github", "jenkins", "atlassian")
+REGISTRY = ROOT / "scripts" / "lib" / "services.json"
+SCHEMA = ROOT / "mcp.config.schema.json"
 PLACEHOLDER = re.compile(r"^\s*<.*>\s*$")
 TEMPLATE_VALUE = re.compile(r"example\.(?:com|net)|yourcompany|zhangsan|your-name|your-company", re.IGNORECASE)
+
+
+def load_registry() -> dict[str, dict]:
+    """Linux/Bash 服务注册表（唯一数据源）；本脚本不再硬编码服务清单。"""
+    try:
+        doc = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"服务注册表不可读取：{REGISTRY.relative_to(ROOT)}（{exc.__class__.__name__}）")
+    services = doc.get("services") if isinstance(doc, dict) else None
+    if not isinstance(services, list) or not services:
+        raise RuntimeError("服务注册表缺少非空 services 数组：scripts/lib/services.json")
+    by_key: dict[str, dict] = {}
+    for svc in services:
+        if not isinstance(svc, dict) or not svc.get("configKey") or not svc.get("id"):
+            raise RuntimeError("服务注册表条目缺少 id / configKey")
+        by_key[svc["configKey"]] = svc
+    return by_key
+
+
+SERVICES_BY_KEY = load_registry()
+SERVICES = tuple(SERVICES_BY_KEY)
+SERVICE_IDS = tuple(svc["id"] for svc in SERVICES_BY_KEY.values())
 
 
 def run(args: list[str], *, cwd: Path = ROOT, check: bool = True) -> int:
@@ -34,18 +57,24 @@ def config_path(value: str | None) -> Path:
 
 
 def dependency_paths() -> tuple[tuple[str, Path], ...]:
-    if os.name == "nt":
-        py_bin = "Scripts/python.exe"
-        github_bin = "mcp-github/bin/github-mcp-server.exe"
-    else:
-        py_bin = "bin/python"
-        github_bin = "mcp-github/bin/github-mcp-server"
-    return (
-        ("gerrit", ROOT / "mcp-gerrit" / "venv" / py_bin),
-        ("github", ROOT / github_bin),
-        ("jenkins", ROOT / "mcp-jenkins" / "node_modules" / "jenkins-mcp-server" / "src" / "server" / "mcp-server.js"),
-        ("atlassian", ROOT / "mcp-atlassian" / "venv" / py_bin),
-    )
+    nt = os.name == "nt"
+    out: list[tuple[str, Path]] = []
+    for key, svc in SERVICES_BY_KEY.items():
+        sid, stack = svc["id"], svc["stack"]
+        if stack == "python":
+            out.append((key, ROOT / sid / "venv" / ("Scripts/python.exe" if nt else "bin/python")))
+        elif stack == "node":
+            out.append((key, ROOT / sid / "node_modules"))
+        elif isinstance(svc.get("binaryPath"), str) and svc["binaryPath"]:
+            out.append((key, ROOT / (svc["binaryPath"] + (".exe" if nt else ""))))
+    return tuple(out)
+
+
+def required_fields(key: str) -> tuple[str, ...]:
+    """必填字段以统一配置 Schema 为契约（definitions.<配置段>.required，排除 enabled）。"""
+    doc = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    fields = doc.get("definitions", {}).get(key, {}).get("required", [])
+    return tuple(f for f in fields if isinstance(f, str) and f != "enabled")
 
 
 def check_config(path: Path) -> bool:
@@ -70,12 +99,7 @@ def check_config(path: Path) -> bool:
             errors.append(f"{key}.enabled 必须为布尔值")
             continue
         if section.get("enabled") is True:
-            required = {
-                "gerrit": ("baseUrl", "username", "httpPassword"),
-                "github": ("baseUrl", "pat"),
-                "jenkins": ("baseUrl", "username", "apiToken"),
-                "atlassian": ("deployment", "jiraBaseUrl", "confluenceBaseUrl", "personalAccessToken"),
-            }[key]
+            required = required_fields(key)
             def filled(value: object) -> bool:
                 if not isinstance(value, str):
                     return False
@@ -107,24 +131,24 @@ def install_python(service: str) -> None:
     run([str(py), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(req)])
 
 
-def install_node() -> None:
+def install_node(service: str) -> None:
     npm = shutil.which("npm") or shutil.which("npm.cmd")
     if not npm:
         raise RuntimeError("找不到 npm；请安装 Node.js 并确认 npm 在 PATH。")
-    package = ROOT / "mcp-jenkins"
+    package = ROOT / f"mcp-{service}"
     lock = package / "package-lock.json"
     if not lock.is_file():
-        raise RuntimeError("mcp-jenkins/package-lock.json 缺失，拒绝无锁安装。")
+        raise RuntimeError(f"mcp-{service}/package-lock.json 缺失，拒绝无锁安装。")
     run([npm, "ci", "--no-audit", "--no-fund"], cwd=package)
 
 
-def install_github() -> None:
+def install_binary(service: str) -> None:
     if platform.system() != "Linux":
-        print("[跳过] GitHub 官方二进制脚本仅用于 Linux；Windows 请使用 setup-github-mcp.ps1。")
+        print(f"[跳过] {service} 官方二进制脚本仅用于 Linux；Windows 请使用对应 setup-*.ps1。")
         return
-    script = ROOT / "mcp-github" / "setup-github-mcp.sh"
+    script = ROOT / f"mcp-{service}" / f"setup-{service}-mcp.sh"
     if not script.is_file():
-        raise RuntimeError("Linux GitHub 官方二进制安装脚本缺失。")
+        raise RuntimeError(f"{service} 官方二进制安装脚本缺失：{script.relative_to(ROOT)}")
     run(["bash", str(script)])
 
 
@@ -135,10 +159,14 @@ def install_all() -> None:
         raise RuntimeError("找不到 Node.js；请安装 Node.js 并确认 node 在 PATH。")
     if not shutil.which("python3") and not shutil.which("python") and not shutil.which("python.exe"):
         raise RuntimeError("找不到 Python；请安装 Python 3 并确认其在 PATH。")
-    install_python("gerrit")
-    install_node()
-    install_github()
-    install_python("atlassian")
+    for key, svc in SERVICES_BY_KEY.items():
+        stack = svc.get("stack")
+        if stack == "python":
+            install_python(key)
+        elif stack == "node":
+            install_node(key)
+        elif stack == "binary":
+            install_binary(key)
 
 
 def test(config: Path, service: str | None, timeout_ms: int) -> int:
@@ -159,7 +187,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="MCP Ubuntu/Windows 隔离依赖安装、配置检查与只读测试")
     parser.add_argument("command", choices=("check", "install", "test", "all"), help="check=仅检查，install=依赖安装，test=只读用例，all=安装后检查")
     parser.add_argument("--config", help="统一配置路径；不传时使用 MCP_SUITE_CONFIG 或仓库根 mcp.config.json")
-    parser.add_argument("--service", choices=("mcp-gerrit", "mcp-github", "mcp-jenkins", "mcp-atlassian"))
+    parser.add_argument("--service", choices=SERVICE_IDS)
     parser.add_argument("--timeout-ms", type=int, default=12000)
     parser.add_argument("--structural", action="store_true", help="仅运行不触网的结构检查")
     args = parser.parse_args()

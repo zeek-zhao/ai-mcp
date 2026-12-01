@@ -33,10 +33,9 @@ const DEFAULT_ROOT = path.resolve(TESTS_DIR, "..", "..");
 const CASES_PATH = path.join(TESTS_DIR, "cases", "services.json");
 const SAMPLE_FILE = "mcp.config.sample.json";
 const SCHEMA_FILE = "mcp.config.schema.json";
-const REGISTRY_FILE = path.join("scripts", "mcpctl.config.ps1");
-const BASH_REGISTRY_FILE = path.join("scripts", "mcpctl.sh");
-const GATEWAY_ROUTES_FILE = path.join("scripts", "lib", "gateway-routes.ps1");
-const BASH_GATEWAY_ROUTES_FILE = path.join("scripts", "gateway-routes.sh");
+const REGISTRY_FILE = path.join("scripts", "lib", "services.json");
+const PS_REGISTRY_FILE = path.join("scripts", "mcpctl.config.ps1");
+const PS_GATEWAY_ROUTES_FILE = path.join("scripts", "lib", "gateway-routes.ps1");
 const GATEWAY_SAMPLE_FILE = "gateway.routes.sample.json";
 const SNAPSHOT_DIR = path.join(TESTS_DIR, "tools-snapshot");
 const DIFF_SUMMARY_KEYWORD = "工具快照差异";
@@ -101,7 +100,7 @@ function isTemplate(value) { return TEMPLATE_VALUE_PATTERN.test(String(value)); 
 function isPlaceholder(value) { return /^\s*<.*>\s*$/.test(String(value)); }
 function isFilled(value) { const s = String(value ?? "").trim(); return s.length > 0 && !isPlaceholder(s) && !isTemplate(s); }
 function hasSeparator(item) { return /[\\/]/.test(item) || path.isAbsolute(item); }
-function validRoot(dir) { try { return typeof dir === "string" && dir.length > 0 && (existsSync(path.join(dir, "scripts", "mcpctl.config.ps1")) || existsSync(path.join(dir, BASH_REGISTRY_FILE))); } catch { return false; } }
+function validRoot(dir) { try { return typeof dir === "string" && dir.length > 0 && existsSync(path.join(dir, REGISTRY_FILE)); } catch { return false; } }
 function readJson(file) { return JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")); }
 
 // ---------- 工具快照（T-FLOW-02） ----------
@@ -206,50 +205,49 @@ function resolveConfigPath(root) {
   return path.join(root, "mcp.config.json");
 }
 
+// Linux 服务注册表（唯一数据源）；Windows 注册表只用于跨平台一致性比对，不再做兜底解析。
 function readRegistry(root) {
   const entries = new Map();
-  const bashPath = path.join(root, BASH_REGISTRY_FILE);
-  if (!IS_WIN && existsSync(bashPath)) {
-    const text = readFileSync(bashPath, "utf8").replace(/^\uFEFF/, "");
-    const values = (name) => text.match(new RegExp(`${name}=\\(([^)]*)\\)`))?.[1]?.match(/"[^"]*"|[^ ]+/g)?.map((v) => v.replace(/^"|"$/g, "")) ?? [];
-    const ids = values("service_ids"); const keys = values("config_keys"); const stacks = values("stacks");
-    const commands = values("commands");
-    const args = values("command_args").map((v) => v.replace(/^\$ROOT\//, ""));
-    const names = ["Gerrit", "GitHub", "Jenkins", "Atlassian"];
-    for (let i = 0; i < ids.length; i++) { entries.set(ids[i], { code: names[i] ?? ids[i], id: ids[i], startCommand: [commands[i] === "node" ? "node" : commands[i].replace(/^\$ROOT\//, ""), args[i] ?? ""], configKey: keys[i] ?? "", stack: stacks[i] ?? "" }); }
-    if (entries.size > 0) { return entries; }
-  }
-  const psPath = path.join(root, REGISTRY_FILE);
-  if (existsSync(psPath)) {
-    const text = readFileSync(psPath, "utf8").replace(/^\uFEFF/, "");
-    const re = /Code\s*=\s*'([^']+)'[\s\S]*?Id\s*=\s*'([^']+)'[\s\S]*?StartCommand\s*=\s*@\(([^)]*)\)[\s\S]*?ConfigKey\s*=\s*'([^']+)'[\s\S]*?Stack\s*=\s*'([^']+)'/g;
-    for (const m of text.matchAll(re)) {
-      const startCommand = [...m[3].matchAll(/'([^']*)'/g)].map((x) => x[1]);
-      entries.set(m[2], { code: m[1], id: m[2], startCommand, configKey: m[4], stack: m[5] });
-    }
-    if (entries.size > 0) { return entries; }
+  const registryPath = path.join(root, REGISTRY_FILE);
+  if (!existsSync(registryPath)) { return entries; }
+  let doc;
+  try { doc = readJson(registryPath); } catch { return entries; }
+  const services = Array.isArray(doc?.services) ? doc.services : [];
+  for (const svc of services) {
+    if (!svc || typeof svc.id !== "string" || !svc.id) { continue; }
+    entries.set(svc.id, {
+      id: svc.id,
+      configKey: String(svc.configKey ?? ""),
+      stack: String(svc.stack ?? ""),
+      startCommand: Array.isArray(svc.startCommand) ? svc.startCommand.map(String) : [],
+      gatewayName: String(svc.gatewayName ?? ""),
+      displayName: String(svc.displayName ?? ""),
+      binaryPath: typeof svc.binaryPath === "string" ? svc.binaryPath : null,
+    });
   }
   return entries;
 }
-function readGatewayNames(root) {
+// Windows 注册表（scripts/mcpctl.config.ps1）：文件恒在仓库中；缺失时返回 null 并在结构校验中报告。
+function readPsRegistry(root) {
+  const psPath = path.join(root, PS_REGISTRY_FILE);
+  if (!existsSync(psPath)) { return null; }
+  const entries = new Map();
+  const text = readFileSync(psPath, "utf8").replace(/^\uFEFF/, "");
+  const re = /Code\s*=\s*'([^']+)'[\s\S]*?Id\s*=\s*'([^']+)'[\s\S]*?StartCommand\s*=\s*@\(([^)]*)\)[\s\S]*?ConfigKey\s*=\s*'([^']+)'[\s\S]*?Stack\s*=\s*'([^']+)'/g;
+  for (const m of text.matchAll(re)) {
+    const startCommand = [...m[3].matchAll(/'([^']*)'/g)].map((x) => x[1]);
+    entries.set(m[2], { id: m[2], startCommand, configKey: m[4], stack: m[5] });
+  }
+  return entries.size > 0 ? entries : null;
+}
+function readPsGatewayNames(root) {
+  const psPath = path.join(root, PS_GATEWAY_ROUTES_FILE);
+  if (!existsSync(psPath)) { return null; }
   const names = new Map();
-  const psPath = path.join(root, GATEWAY_ROUTES_FILE);
-  if (existsSync(psPath)) {
-    const text = readFileSync(psPath, "utf8").replace(/^\uFEFF/, "");
-    const block = /McpGatewayNames\s*=\s*\[ordered\]@\{([\s\S]*?)\}/.exec(text);
-    if (block) { for (const m of block[1].matchAll(/'([^']+)'\s*=\s*'([^']+)'/g)) { names.set(m[1], m[2]); } }
-    if (names.size > 0) { return names; }
-  }
-  const bashPath = path.join(root, BASH_GATEWAY_ROUTES_FILE);
-  if (existsSync(bashPath)) {
-    const text = readFileSync(bashPath, "utf8");
-    const matches = text.matchAll(/\["([^"]+)"\]\s*=\s*\[\s*"([^"]+)"/g);
-    for (const m of matches) { names.set(m[1], m[2]); }
-  }
-  if (names.size === 0) {
-    for (const [service, gateway] of [["mcp-gerrit", "Gerrit"], ["mcp-github", "GitHub"], ["mcp-jenkins", "Jenkins"], ["mcp-atlassian", "Atlassian"]]) { names.set(service, gateway); }
-  }
-  return names;
+  const text = readFileSync(psPath, "utf8").replace(/^\uFEFF/, "");
+  const block = /McpGatewayNames\s*=\s*\[ordered\]@\{([\s\S]*?)\}/.exec(text);
+  if (block) { for (const m of block[1].matchAll(/'([^']+)'\s*=\s*'([^']+)'/g)) { names.set(m[1], m[2]); } }
+  return names.size > 0 ? names : null;
 }
 function readRequiredFields(schema) {
   const out = new Map();
@@ -263,7 +261,14 @@ function readRequiredFields(schema) {
 // snapshotMode = 正在写入快照（--snapshot）：此时不校验快照是否存在、是否与期望数一致（否则无法生成第一份快照）
 function staticChecks(ctx, snapshotMode = false) {
   const problems = [];
-  if (ctx.registry.size === 0) { problems.push("注册表解析不到任何服务（Windows PowerShell 或 Ubuntu Bash 服务定义可能已变）"); }
+  if (ctx.registry.size === 0) { problems.push(`服务注册表解析不到任何服务（${REGISTRY_FILE} 缺失、非法或 services 为空）`); }
+  for (const [id, svc] of ctx.registry) {
+    if (!["python", "node", "binary"].includes(svc.stack)) { problems.push(`服务 ${id} 的 stack（${svc.stack || "空"}）不在 python|node|binary`); }
+    if (!Array.isArray(svc.startCommand) || svc.startCommand.length !== 2 || svc.startCommand.some((s) => !s)) { problems.push(`服务 ${id} 的 startCommand 须为两项非空字符串`); }
+    else if (!String(svc.startCommand[1]).replace(/\\/g, "/").startsWith(`${id}/`)) { problems.push(`服务 ${id} 的启动器不在自身目录 ${id}/ 下`); }
+    if (svc.stack === "binary" && !svc.binaryPath) { problems.push(`服务 ${id} 为 binary 栈但未登记 binaryPath`); }
+    if (!svc.gatewayName) { problems.push(`服务 ${id} 未登记 gatewayName（Magpie 路由服务名）`); }
+  }
   const caseIds = ctx.cases.map((c) => c.id);
   const dup = caseIds.filter((id, i) => caseIds.indexOf(id) !== i);
   for (const id of dup) { problems.push(`用例 ${id} 重复`); }
@@ -277,10 +282,34 @@ function staticChecks(ctx, snapshotMode = false) {
     if (!(c.gatewayName in (ctx.gatewaySample?.mcpServers ?? {}))) { problems.push(`网关样例 ${GATEWAY_SAMPLE_FILE} 中没有服务 ${c.gatewayName ?? "（空）"}`); }
     if (!Number.isInteger(c.expectedTools) || c.expectedTools <= 0) { problems.push(`用例 ${c.id} 的 expectedTools 须为正整数`); }
     if (!c.readOnlyCall || typeof c.readOnlyCall.tool !== "string" || !c.readOnlyCall.tool) { problems.push(`用例 ${c.id} 缺少 readOnlyCall.tool`); }
-    if (!Number.isInteger(reg.startCommand.length) || reg.startCommand.length < 2 || reg.startCommand.some((s) => !s)) { problems.push(`注册表服务 ${c.id} 的 StartCommand 未回填或少于两项`); continue; }
+    if (!Number.isInteger(reg.startCommand.length) || reg.startCommand.length < 2 || reg.startCommand.some((s) => !s)) { problems.push(`注册表服务 ${c.id} 的 startCommand 未回填或少于两项`); continue; }
     const launcher = hasSeparator(reg.startCommand[1]) ? path.resolve(ctx.root, reg.startCommand[1]) : null;
     if (!launcher || !existsSync(launcher)) { problems.push(`注册表服务 ${c.id} 的启动器不存在：${reg.startCommand[1]}`); }
     if (!(reg.configKey in (ctx.sample?.services ?? {}))) { problems.push(`模板 ${SAMPLE_FILE} 中没有配置段 services.${reg.configKey}`); }
+  }
+  // 跨平台一致性：services.json 与 Windows 注册表逐条比对（id 覆盖、configKey、stack、启动器相对路径、Magpie 服务名）
+  if (ctx.psRegistry === null) { problems.push(`缺少 Windows 注册表 ${PS_REGISTRY_FILE}，无法执行跨平台一致性比对`); }
+  else {
+    for (const id of [...ctx.registry.keys()].filter((id) => !ctx.psRegistry.has(id))) { problems.push(`服务 ${id} 只登记在 ${REGISTRY_FILE}，未登记 Windows 注册表`); }
+    for (const id of [...ctx.psRegistry.keys()].filter((id) => !ctx.registry.has(id))) { problems.push(`服务 ${id} 只登记在 Windows 注册表，未登记 ${REGISTRY_FILE}`); }
+    for (const [id, a] of ctx.registry) {
+      const b = ctx.psRegistry.get(id);
+      if (!b) { continue; }
+      if (a.configKey !== b.configKey) { problems.push(`服务 ${id} 的 configKey 两平台不一致：${a.configKey} vs ${b.configKey}`); }
+      if (a.stack !== b.stack) { problems.push(`服务 ${id} 的 stack 两平台不一致：${a.stack} vs ${b.stack}`); }
+      const launcherA = String(a.startCommand[1] ?? "").replace(/\\/g, "/");
+      const launcherB = String(b.startCommand[1] ?? "").replace(/\\/g, "/");
+      if (launcherA !== launcherB) { problems.push(`服务 ${id} 的启动器相对路径两平台不一致：${launcherA} vs ${launcherB}`); }
+    }
+    if (ctx.psGatewayNames === null) { problems.push(`缺少 Windows 路由名表 ${PS_GATEWAY_ROUTES_FILE}，无法比对 Magpie 服务名`); }
+    else {
+      for (const [id, svc] of ctx.registry) {
+        const psName = ctx.psGatewayNames.get(id);
+        if (!psName) { problems.push(`服务 ${id} 未登记在 ${PS_GATEWAY_ROUTES_FILE} 的 McpGatewayNames`); }
+        else if (psName !== svc.gatewayName) { problems.push(`服务 ${id} 的 Magpie 服务名两平台不一致：${svc.gatewayName} vs ${psName}`); }
+      }
+      for (const id of ctx.psGatewayNames.keys()) { if (!ctx.registry.has(id)) { problems.push(`${PS_GATEWAY_ROUTES_FILE} 的 McpGatewayNames 包含未知服务 ${id}`); } }
+    }
   }
   // 工具快照（T-FLOW-02）：每个用例必须有快照，且工具数与期望一致（期望数改了而快照没更新 = 升级流程第 4、5 步没走完）
   if (!snapshotMode) {
@@ -597,12 +626,14 @@ async function main() {
   try { opts = parseArgs(process.argv.slice(2)); } catch (e) { return usage(e.message); }
   if (opts.help) { console.log(readFileComment()); return EXIT.PASS; }
   const root = resolveRoot();
-  const ctx = { root, cases: [], registry: new Map(), gatewayNames: new Map(), gatewaySample: null, sample: null, required: new Map() };
+  const ctx = { root, cases: [], registry: new Map(), psRegistry: null, psGatewayNames: null, gatewayNames: new Map(), gatewaySample: null, sample: null, required: new Map() };
   try {
     const raw = readJson(CASES_PATH);
     ctx.cases = Array.isArray(raw) ? raw : raw.services;
     ctx.registry = readRegistry(root);
-    ctx.gatewayNames = readGatewayNames(root);
+    ctx.psRegistry = readPsRegistry(root);
+    ctx.psGatewayNames = readPsGatewayNames(root);
+    ctx.gatewayNames = new Map([...ctx.registry].map(([id, svc]) => [id, svc.gatewayName]));
     ctx.gatewaySample = readJson(path.join(root, GATEWAY_SAMPLE_FILE));
     ctx.sample = readJson(path.join(root, SAMPLE_FILE));
     ctx.required = readRequiredFields(readJson(path.join(root, SCHEMA_FILE)));

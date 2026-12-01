@@ -1,0 +1,38 @@
+{
+  "_comment": "Linux/Bash 平台服务注册表（唯一数据源）。Windows 注册表为 scripts/mcpctl.config.ps1，两平台字段由 CI「新增服务一致性检查」逐条比对，禁止漂移；其余脚本（mcpctl.sh / gateway-routes.sh / install.py / mcp-stdio-test.mjs）一律读取本文件，不得再硬编码服务清单。新增服务：先在两平台注册表各登记一条，再按 docs/planning/新增MCP服务工作流.md 同步其余步骤。字段：id=服务目录名（mcp-<configKey>）；configKey=统一配置 services 段名；displayName=状态展示名；gatewayName=Magpie 路由服务名（不加前缀）；stack=python|node|binary；startCommand=[命令, 启动器] 仓库相对路径（node 等 PATH 命令保留原名，运行时归一化为绝对路径）；binaryPath 仅 stack=binary 时必填。",
+  "services": [
+    {
+      "id": "mcp-gerrit",
+      "configKey": "gerrit",
+      "displayName": "Gerrit 代码评审",
+      "gatewayName": "Gerrit",
+      "stack": "python",
+      "startCommand": ["mcp-gerrit/venv/bin/python", "mcp-gerrit/launcher.py"]
+    },
+    {
+      "id": "mcp-github",
+      "configKey": "github",
+      "displayName": "GitHub / GitHub Enterprise",
+      "gatewayName": "GitHub",
+      "stack": "binary",
+      "startCommand": ["node", "mcp-github/launcher.mjs"],
+      "binaryPath": "mcp-github/bin/github-mcp-server"
+    },
+    {
+      "id": "mcp-jenkins",
+      "configKey": "jenkins",
+      "displayName": "Jenkins CI（零插件）",
+      "gatewayName": "Jenkins",
+      "stack": "node",
+      "startCommand": ["node", "mcp-jenkins/launcher.mjs"]
+    },
+    {
+      "id": "mcp-atlassian",
+      "configKey": "atlassian",
+      "displayName": "Atlassian Jira + Confluence",
+      "gatewayName": "Atlassian",
+      "stack": "python",
+      "startCommand": ["mcp-atlassian/venv/bin/python", "mcp-atlassian/launcher.py"]
+    }
+  ]
+}
