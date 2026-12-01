@@ -175,5 +175,5 @@
 
 | 版本 | 日期 | 变更人 | 变更摘要 | 原因/关联条目 |
 |---|---|---|---|---|
-| v1.1.0 | 2026-12-01 | zeek.zhao | 第 1 节增加平台口径说明；第 3 步与回滚路径补充 Ubuntu 命令（`mcpctl.sh bootstrap --check/--rebuild --service`、`install.py --service`），升级单个服务在两平台均可执行；完成判据与失败重跑规则补 Ubuntu 对应形式 | P3 单服务升级流程；Issue #105 |
 | v1.0.0 | 2026-11-26 | zeek.zhao | 首次建立升级 MCP 服务工作流：8 步（目的、操作、完成判据、涉及文件）、差异处理表、回滚路径、CI 规则与演练记录 | 升级服务工作流（T-FLOW-02，Issue #97 / PR #98） |
+| v1.1.0 | 2026-12-01 | zeek.zhao | 第 1 节增加平台口径说明；第 3 步与回滚路径补充 Ubuntu 命令（`mcpctl.sh bootstrap --check/--rebuild --service`、`install.py --service`），升级单个服务在两平台均可执行；完成判据与失败重跑规则补 Ubuntu 对应形式 | P3 单服务升级流程；Issue #105 |
