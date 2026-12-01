@@ -42,16 +42,96 @@ CONFIG_PATH="${MCP_SUITE_CONFIG:-$ROOT/mcp.config.json}"
 [[ "$CONFIG_PATH" = /* ]] || CONFIG_PATH="$ROOT/$CONFIG_PATH"
 SAMPLE_PATH="$ROOT/mcp.config.sample.json"
 
-# Keep the service registry data-only. Every command and argument is represented as an argv array.
-service_ids=(mcp-gerrit mcp-github mcp-jenkins mcp-atlassian)
-service_names=("Gerrit 代码评审" "GitHub / GitHub Enterprise" "Jenkins CI（零插件）" "Atlassian Jira + Confluence")
-config_keys=(gerrit github jenkins atlassian)
-stacks=(python binary node python)
-commands=("$ROOT/mcp-gerrit/venv/bin/python" node node "$ROOT/mcp-atlassian/venv/bin/python")
-command_args=("$ROOT/mcp-gerrit/launcher.py" "$ROOT/mcp-github/launcher.mjs" "$ROOT/mcp-jenkins/launcher.mjs" "$ROOT/mcp-atlassian/launcher.py")
-binary_paths=("" "$ROOT/mcp-github/bin/github-mcp-server" "" "")
+# 服务注册表单一数据源（Linux/Bash）：scripts/lib/services.json（Windows 注册表为 scripts/mcpctl.config.ps1，两端一致性由 CI 校验）。
+# 下列数组只是注册表的运行时投影：含路径分隔符的条目按仓库根解析为绝对路径，PATH 命令（如 node）保留原名。
+# 任何脚本不得再硬编码服务清单；新增服务只改注册表文件。
+REGISTRY_JSON="$ROOT/scripts/lib/services.json"
+[[ -f "$REGISTRY_JSON" ]] || { fail "缺少 Linux 服务注册表：scripts/lib/services.json"; exit 2; }
+command -v python3 >/dev/null 2>&1 || { fail "缺少运行时 python3；读取服务注册表需要 Python 3。"; exit 2; }
+
+registry_validate() {
+  python3 - "$REGISTRY_JSON" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f: doc=json.load(f)
+except (OSError, ValueError):
+    print("服务注册表不是合法 JSON：scripts/lib/services.json", file=sys.stderr); sys.exit(3)
+services=doc.get("services") if isinstance(doc, dict) else None
+if not isinstance(services, list) or not services:
+    print("服务注册表缺少非空 services 数组", file=sys.stderr); sys.exit(3)
+ids=set(); keys=set(); allowed_stacks={"python","node","binary"}
+required=("id","configKey","displayName","gatewayName","stack")
+for svc in services:
+    if not isinstance(svc, dict) or any(not isinstance(svc.get(f), str) or not svc.get(f) for f in required):
+        print(f"服务注册表条目缺少必填字段 {required} 或类型非字符串", file=sys.stderr); sys.exit(3)
+    if svc["id"] in ids or svc["configKey"] in keys:
+        print(f"服务注册表存在重复 id/configKey：{svc['id']}", file=sys.stderr); sys.exit(3)
+    if svc["id"] != "mcp-" + svc["configKey"]:
+        print(f"服务注册表 {svc['id']} 的 id 必须为 mcp-<configKey>", file=sys.stderr); sys.exit(3)
+    if svc["stack"] not in allowed_stacks:
+        print(f"服务注册表 {svc['id']} 的 stack 非法（允许 python/node/binary）", file=sys.stderr); sys.exit(3)
+    start=svc.get("startCommand")
+    if not isinstance(start, list) or len(start) != 2 or any(not isinstance(v, str) or not v for v in start):
+        print(f"服务注册表 {svc['id']} 的 startCommand 应为 [命令, 启动器] 两项", file=sys.stderr); sys.exit(3)
+    if not start[1].startswith(svc["id"] + "/"):
+        print(f"服务注册表 {svc['id']} 的启动器必须位于 {svc['id']}/ 目录下", file=sys.stderr); sys.exit(3)
+    if svc["stack"] == "binary" and (not isinstance(svc.get("binaryPath"), str) or not svc["binaryPath"]):
+        print(f"服务注册表 {svc['id']} 的 stack=binary 时必须提供 binaryPath", file=sys.stderr); sys.exit(3)
+print("ok")
+PY
+}
+[[ "$(registry_validate)" == "ok" ]] || exit 2
+
+registry_field() {
+  python3 - "$REGISTRY_JSON" "$1" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f: doc=json.load(f)
+for svc in doc.get("services", []):
+    value=svc.get(sys.argv[2])
+    print("" if value is None else value)
+PY
+}
+
+registry_runtime_field() {
+  python3 - "$REGISTRY_JSON" "$1" "$ROOT" <<'PY'
+import json, os, sys
+with open(sys.argv[1], encoding="utf-8") as f: doc=json.load(f)
+index=int(sys.argv[2]); root=sys.argv[3]
+for svc in doc.get("services", []):
+    command=svc.get("startCommand") or []
+    value=command[index] if index < len(command) and isinstance(command[index], str) else ""
+    print(os.path.join(root, value) if "/" in value else value)
+PY
+}
+
+mapfile -t service_ids   < <(registry_field id)
+mapfile -t service_names < <(registry_field displayName)
+mapfile -t config_keys   < <(registry_field configKey)
+mapfile -t stacks        < <(registry_field stack)
+mapfile -t commands      < <(registry_runtime_field 0)
+mapfile -t command_args  < <(registry_runtime_field 1)
+mapfile -t binary_paths  < <(registry_field binaryPath)
+(( ${#service_ids[@]} > 0 )) || { fail "服务注册表没有任何服务条目"; exit 2; }
+for _field_array in service_names config_keys stacks commands command_args binary_paths; do
+  eval "(( \${#${_field_array}[@]} == \${#service_ids[@]} )) || { fail \"服务注册表字段 ${_field_array} 与服务条数不一致\"; exit 2; }"
+done
+unset _field_array
 
 need_cmd() { command -v "$1" >/dev/null 2>&1 || { fail "缺少运行时 $1；请先安装并重试。"; return 1; }; }
+
+# 必填字段以统一配置 Schema 为契约（definitions.<配置段>.required，排除 enabled），不再按服务硬编码。
+schema_required_fields() {
+  local key="$1"
+  python3 - "$ROOT/mcp.config.schema.json" "$key" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f: schema=json.load(f)
+except (OSError, ValueError):
+    sys.exit(3)
+fields=schema.get("definitions", {}).get(sys.argv[2], {}).get("required", [])
+print(" ".join(f for f in fields if isinstance(f, str) and f != "enabled"))
+PY
+}
 
 # JSON values are accessed through Python stdlib; stdout contains only the requested value, never the whole config.
 json_value() {
@@ -119,14 +199,10 @@ service_ready() {
   if [[ "${stacks[$i]}" == python && ! -x "$ROOT/${service_ids[$i]}/venv/bin/python" ]]; then printf 'Python venv 缺失'; return 0; fi
   if [[ "${stacks[$i]}" == node && ! -d "$ROOT/${service_ids[$i]}/node_modules" ]]; then printf 'Node 依赖缺失'; return 0; fi
   if [[ "${stacks[$i]}" == binary && ! -x "${binary_paths[$i]}" ]]; then printf '官方二进制缺失'; return 0; fi
-  local field value
+  local field value required_list
   local -a required_fields=()
-  case "$key" in
-    gerrit) required_fields=(baseUrl username httpPassword);;
-    github) required_fields=(baseUrl pat);;
-    jenkins) required_fields=(baseUrl username apiToken);;
-    atlassian) required_fields=(deployment jiraBaseUrl confluenceBaseUrl personalAccessToken);;
-  esac
+  required_list="$(schema_required_fields "$key")" || { printf 'Schema 不可读'; return 0; }
+  read -r -a required_fields <<< "$required_list"
   for field in "${required_fields[@]}"; do
     value="$(MCP_SUITE_CONFIG="$config_path" json_value "services.$key.$field" 2>/dev/null || true)"
     [[ -n "$value" && ! "$value" =~ ^[[:space:]]*\<.*\>[[:space:]]*$ && ! "$value" =~ (example\.(com|net)|yourcompany|zhangsan|your-name|your-company) ]] || { printf '配置未就绪'; return 0; }
@@ -254,9 +330,11 @@ host_export() {
   local target="${1:-$HOME/mcp-host-config.json}"
   need_cmd python3 || return 2
   [[ "$target" = /* ]] || target="$PWD/$target"
-  python3 - "$ROOT" "$CONFIG_PATH" "$target" "${service_ids[@]}" <<'PY'
+  python3 - "$ROOT" "$CONFIG_PATH" "$target" "$REGISTRY_JSON" "${service_ids[@]}" <<'PY'
 import json, os, sys
-root, config_path, target, *ids = sys.argv[1:]
+root, config_path, target, registry_path, *ids = sys.argv[1:]
+with open(registry_path, encoding="utf-8") as f: registry=json.load(f)
+start_by_id={svc.get("id"): svc.get("startCommand") for svc in registry.get("services", []) if isinstance(svc, dict)}
 servers={}
 if os.path.exists(config_path):
     try:
@@ -265,12 +343,12 @@ if os.path.exists(config_path):
         print("统一配置不是合法 JSON；未导出。", file=sys.stderr); sys.exit(1)
 else:
     with open(os.path.join(root, "mcp.config.sample.json"), encoding="utf-8") as f: cfg=json.load(f)
-commands={
- "mcp-gerrit": (os.path.join(root,"mcp-gerrit/venv/bin/python"),[os.path.join(root,"mcp-gerrit/launcher.py")]),
- "mcp-github": ("node",[os.path.join(root,"mcp-github/launcher.mjs")]),
- "mcp-jenkins": ("node",[os.path.join(root,"mcp-jenkins/launcher.mjs")]),
- "mcp-atlassian": (os.path.join(root,"mcp-atlassian/venv/bin/python"),[os.path.join(root,"mcp-atlassian/launcher.py")]),
-}
+commands={}
+for sid in ids:
+    start=start_by_id.get(sid) or []
+    if len(start) != 2: continue
+    command, launcher = start
+    commands[sid]=(command if "/" not in command else os.path.join(root,command), [os.path.join(root,launcher)])
 for sid in ids:
     key=sid.removeprefix("mcp-")
     section=cfg.get("services",{}).get(key,{})
@@ -317,7 +395,14 @@ bootstrap() {
     fi
   done
   if [[ "$mode" == --check ]]; then return 0; fi
-  "$ROOT/mcp-github/setup-github-mcp.sh"
+  local key script
+  for i in "${!service_ids[@]}"; do
+    stack="${stacks[$i]}"
+    [[ "$stack" == binary ]] || continue
+    key="${config_keys[$i]}"; script="$ROOT/mcp-$key/setup-$key-mcp.sh"
+    if [[ ! -f "$script" ]]; then fail "缺少安装脚本：$script"; return 1; fi
+    "$script" || return 1
+  done
 }
 
 probe_services() {
@@ -397,9 +482,10 @@ save_preflight_result() {
   mkdir -p -- "$log_dir"
   temporary="$(mktemp "$log_dir/.preflight-last.XXXXXX")"
   chmod 600 "$temporary"
-  python3 - "$output" "$temporary" "$ROOT" "$CONFIG_PATH" <<'PY'
+  python3 - "$output" "$temporary" "$ROOT" "$CONFIG_PATH" "$REGISTRY_JSON" <<'PY'
 import json, os, sys, tempfile
-output, temporary, root, config_path = sys.argv[1:]
+output, temporary, root, config_path, registry_path = sys.argv[1:]
+with open(registry_path, encoding="utf-8") as f: services=json.load(f).get("services", [])
 checks=[]
 def add(category, item, passed, detail):
     checks.append({"category": category, "item": item, "result": "通过" if passed else "未通过", "detail": detail, "fix": "" if passed else "参见控制台 Bootstrap / 配置提示"})
@@ -413,14 +499,15 @@ try:
 except (OSError, ValueError):
     cfg={}
     add("统一配置", "mcp.config.json", False, "缺失或不可解析；未保存配置内容")
-for key, stack in (("gerrit", "python"), ("github", "binary"), ("jenkins", "node"), ("atlassian", "python")):
-    svc=cfg.get("services", {}).get(key, {})
-    if svc.get("enabled", True) is False:
+for svc in services:
+    key, stack = svc.get("configKey", ""), svc.get("stack", "")
+    section=cfg.get("services", {}).get(key, {}) if isinstance(cfg, dict) else {}
+    if section.get("enabled", True) is False:
         add("服务依赖", key, True, "服务已禁用，跳过")
         continue
-    paths={"python": os.path.join(root,"mcp-"+key,"venv","bin","python"), "node": os.path.join(root,"mcp-"+key,"node_modules"), "binary": os.path.join(root,"mcp-github","bin","github-mcp-server")}
-    path=paths[stack]
-    ready=os.path.isfile(path) if stack != "node" else os.path.isdir(path)
+    paths={"python": os.path.join(root, svc.get("id",""), "venv","bin","python"), "node": os.path.join(root, svc.get("id",""), "node_modules"), "binary": os.path.join(root, svc.get("binaryPath",""))}
+    path=paths.get(stack, "")
+    ready=bool(path) and (os.path.isdir(path) if stack == "node" else os.path.isfile(path))
     add("服务依赖", key, ready, "依赖已就绪" if ready else "依赖缺失")
 doc={"generatedAt": __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds"), "checks": checks}
 with open(temporary, "w", encoding="utf-8") as target:
@@ -463,21 +550,24 @@ preflight() {
   if (( missing == 0 )); then
     probe_services || probe_rc=$?
   fi
-  python3 - "$ROOT" "$CONFIG_PATH" <<'PY'
+  python3 - "$ROOT" "$CONFIG_PATH" "$REGISTRY_JSON" <<'PY'
 import json, os, sys
-root, config_path = sys.argv[1:]
+root, config_path, registry_path = sys.argv[1:]
 try:
     with open(config_path, encoding="utf-8") as source:
         config=json.load(source)
 except (OSError, ValueError):
     config={}
+with open(registry_path, encoding="utf-8") as f:
+    services=json.load(f).get("services", [])
 items=[]
-for key, stack in (("gerrit","python"),("github","binary"),("jenkins","node"),("atlassian","python")):
+for svc in services:
+    key, stack = svc.get("configKey", ""), svc.get("stack", "")
     service=config.get("services",{}).get(key,{})
     if service.get("enabled",True) is False: continue
-    if stack=="python": ready=os.path.isfile(os.path.join(root,"mcp-"+key,"venv","bin","python"))
-    elif stack=="node": ready=os.path.isdir(os.path.join(root,"mcp-"+key,"node_modules"))
-    else: ready=os.path.isfile(os.path.join(root,"mcp-github","bin","github-mcp-server"))
+    if stack=="python": ready=os.path.isfile(os.path.join(root, svc.get("id",""),"venv","bin","python"))
+    elif stack=="node": ready=os.path.isdir(os.path.join(root, svc.get("id",""),"node_modules"))
+    else: ready=os.path.isfile(os.path.join(root, svc.get("binaryPath","")))
     if not ready: items.append(key)
 if items:
     print("依赖环境缺失："+", ".join(items))

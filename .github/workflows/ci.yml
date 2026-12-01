@@ -136,6 +136,7 @@ jobs:
 
 
           REGISTRY = "scripts/mcpctl.config.ps1"
+          LINUX_REGISTRY = "scripts/lib/services.json"
           SAMPLE = "mcp.config.sample.json"
           SCHEMA = "mcp.config.schema.json"
           FIELD_DOC = "docs/services/配置字段说明.md"
@@ -161,19 +162,12 @@ jobs:
               services.append(record)
           windows_registry = bool(services)
           if not services:
-              bash_registry = read("scripts/mcpctl.sh") or ""
-              def bash_values(name):
-                  match = re.search(rf"^{name}=\(([^)]*)\)$", bash_registry, re.M)
-                  return re.findall(r'"([^\"]*)"|([^ ]+)', match.group(1)) if match else []
-              ids = [a or b for a, b in bash_values("service_ids")]
-              keys = [a or b for a, b in bash_values("config_keys")]
-              stacks = [a or b for a, b in bash_values("stacks")]
-              commands = [a or b for a, b in bash_values("commands")]
-              args = [a or b for a, b in bash_values("command_args")]
-              for i, sid in enumerate(ids):
-                  services.append({"id": sid, "key": keys[i] if i < len(keys) else "", "stack": stacks[i] if i < len(stacks) else "", "start": [commands[i] if i < len(commands) else "", args[i] if i < len(args) else ""]})
-          if not services:
-              fail(f"无法从 {REGISTRY} 或 scripts/mcpctl.sh 解析服务条目")
+              fail(f"无法从 {REGISTRY} 解析 Windows 服务条目")
+          # Linux 注册表（唯一数据源）：逐条解析，稍后与 Windows 注册表逐字段比对
+          linux_doc = load_json(LINUX_REGISTRY)
+          linux_services = [s for s in ((linux_doc or {}).get("services") or []) if isinstance(s, dict)]
+          if not linux_services:
+              fail(f"无法从 {LINUX_REGISTRY} 解析非空 services 数组")
 
           sample = load_json(SAMPLE)
           schema = load_json(SCHEMA)
@@ -205,8 +199,8 @@ jobs:
           gateway_block = block_of(read(GATEWAY_SOURCE) or "", "$script:McpGatewayNames")
           gateway_names = dict(re.findall(r"'([a-z0-9-]+)'\s*=\s*'([^']+)'", gateway_block))
           if not gateway_names:
-              gateway_shell = read("scripts/gateway-routes.sh") or ""
-              gateway_names = dict(re.findall(r'\("(mcp-[a-z0-9-]+)","([^\"]+)"', gateway_shell))
+              # PS 路由名表缺失时回退 Linux 注册表的 gatewayName，仍参与样例一致性校验
+              gateway_names = {str(s.get("id") or ""): str(s.get("gatewayName") or "") for s in linux_services if s.get("id") and s.get("gatewayName")}
           gateway_sample_names = list(keys_of(gateway_sample, "mcpServers")) if isinstance(gateway_sample, dict) and isinstance(gateway_sample.get("mcpServers"), dict) else []
           wizard_keys = re.findall(r"^\s{4}([a-z][a-z0-9]*)\s*=\s*@\(", block_of(read(WIZARD) or "", "$script:McpSuiteFieldCatalog"), re.M)
           field_doc_rows = re.findall(r"^\|\s*`services\.([a-z0-9]+)\.([A-Za-z0-9_]+)`\s*\|\s*([^|]*)\|", read(FIELD_DOC) or "", re.M)
@@ -231,13 +225,6 @@ jobs:
                   missing(2, f"StartCommand 的启动器 {launcher} 应位于 {sid}/ 目录下")
               if not Path(launcher).is_file():
                   missing(3, f"缺少启动器 {launcher}")
-              if not windows_registry:
-                  expected_launcher = {"python": "launcher.py", "node": "launcher.mjs"}.get(svc["stack"])
-                  if expected_launcher and not launcher.endswith("/" + expected_launcher):
-                      missing(4, f"Bash 启动器应为 {expected_launcher}，当前 {launcher}")
-                  expected_command_suffix = {"python": "/venv/bin/python", "node": "node", "binary": "/bin/github-mcp-server"}.get(svc["stack"])
-                  if expected_command_suffix and not start[0].endswith(expected_command_suffix):
-                      missing(4, f"Bash 启动命令与 {svc['stack']} 平台注册不一致：{start[0]}")
               manifest = {"python": f"{sid}/requirements.txt", "node": f"{sid}/package.json"}.get(svc["stack"])
               if manifest and not Path(manifest).is_file():
                   missing(2, f"缺少依赖清单 {manifest}")
@@ -270,6 +257,57 @@ jobs:
           # 3) 反向：各处多出未注册的服务同样报错
           registry_keys = {svc["key"] for svc in services}
           registry_ids = {svc["id"] for svc in services}
+
+          # 2.5) Linux 注册表逐条校验，并与 Windows 注册表逐字段比对（两平台不得漂移）
+          linux_by_id = {}
+          for lsvc in linux_services:
+              sid = str(lsvc.get("id") or "")
+              lkey = str(lsvc.get("configKey") or "")
+              lstack = str(lsvc.get("stack") or "")
+              linux_by_id[sid] = lsvc
+              if not sid or not lkey:
+                  fail(f"{LINUX_REGISTRY} 存在缺少 id / configKey 的条目")
+                  continue
+              if sid != f"mcp-{lkey}":
+                  fail(f"{LINUX_REGISTRY} 的 {sid} 应满足 id == mcp-<configKey>（当前 configKey={lkey}）")
+              if lstack not in ("python", "node", "binary"):
+                  fail(f"{LINUX_REGISTRY} 的 {sid} stack（{lstack}）不在 python|node|binary")
+              lstart = lsvc.get("startCommand")
+              if not isinstance(lstart, list) or len(lstart) != 2 or not all(isinstance(x, str) and x for x in lstart):
+                  fail(f"{LINUX_REGISTRY} 的 {sid} startCommand 应为 [命令, 启动器] 两项")
+                  continue
+              llauncher = lstart[1].replace("\\", "/")
+              if llauncher.split("/")[0] != sid:
+                  fail(f"{LINUX_REGISTRY} 的 {sid} 启动器 {llauncher} 应位于 {sid}/ 目录下")
+              if not Path(llauncher).is_file():
+                  fail(f"{LINUX_REGISTRY} 的 {sid} 缺少启动器 {llauncher}")
+              expected_command = {"python": f"{sid}/venv/bin/python", "node": "node"}.get(lstack)
+              if expected_command and lstart[0] != expected_command:
+                  fail(f"{LINUX_REGISTRY} 的 {sid} 启动命令应为 {expected_command}，当前 {lstart[0]}")
+              lmanifest = {"python": f"{sid}/requirements.txt", "node": f"{sid}/package.json"}.get(lstack)
+              if lmanifest and not Path(lmanifest).is_file():
+                  fail(f"{LINUX_REGISTRY} 的 {sid} 缺少依赖清单 {lmanifest}")
+              if lstack == "binary" and not str(lsvc.get("binaryPath") or ""):
+                  fail(f"{LINUX_REGISTRY} 的 {sid} 为 binary 栈但未登记 binaryPath")
+          for sid in sorted(set(linux_by_id) - registry_ids):
+              fail(f"服务 {sid} 只登记在 {LINUX_REGISTRY}，未登记 {REGISTRY}")
+          for svc in services:
+              sid = svc["id"]
+              lsvc = linux_by_id.get(sid)
+              if not lsvc:
+                  continue
+              if str(lsvc.get("configKey") or "") != svc["key"]:
+                  fail(f"服务 {sid} 的 configKey 两平台不一致：{REGISTRY}={svc['key']} vs {LINUX_REGISTRY}={lsvc.get('configKey')}")
+              if str(lsvc.get("stack") or "") != svc["stack"]:
+                  fail(f"服务 {sid} 的 stack 两平台不一致：{REGISTRY}={svc['stack']} vs {LINUX_REGISTRY}={lsvc.get('stack')}")
+              lstart = lsvc.get("startCommand")
+              if isinstance(lstart, list) and len(lstart) == 2 and len(svc["start"]) == 2:
+                  if lstart[1].replace("\\", "/") != svc["start"][1].replace("\\", "/"):
+                      fail(f"服务 {sid} 的启动器相对路径两平台不一致：{REGISTRY}={svc['start'][1]} vs {LINUX_REGISTRY}={lstart[1]}")
+              lgateway = str(lsvc.get("gatewayName") or "")
+              pgateway = gateway_names.get(sid)
+              if lgateway and pgateway and lgateway != pgateway:
+                  fail(f"服务 {sid} 的 Magpie 服务名两平台不一致：{GATEWAY_SOURCE}={pgateway} vs {LINUX_REGISTRY}={lgateway}")
           for key in sample_keys:
               if key not in registry_keys:
                   fail(f"{SAMPLE} 的 services.{key} 没有对应的注册表服务（第 4 步）：请在 {REGISTRY} 登记，或删除该配置段")
@@ -306,7 +344,7 @@ jobs:
           if errors:
               print(f"新增服务一致性检查失败：共 {len(errors)} 项问题")
               sys.exit(1)
-          print(f"新增服务一致性检查通过：{len(services)} 条服务（{' / '.join(svc['id'] for svc in services)}）均已同步到工作流第 2–9 步的各处")
+          print(f"新增服务一致性检查通过：{len(services)} 条服务（{' / '.join(svc['id'] for svc in services)}）均已同步到工作流第 2–9 步的各处，且与 {LINUX_REGISTRY} 逐字段一致")
           PY
 
       - name: 网关路由样例校验
@@ -328,18 +366,21 @@ jobs:
               errors.append(message)
 
 
-          # 服务目录 -> 网关服务名：读取现有 PowerShell 表或 Ubuntu Bash case 映射，不执行脚本
+          # 服务目录 -> 网关服务名：读取 PowerShell 路由名表，缺失时回退 Linux 注册表 gatewayName，不执行脚本
           gateway_source = Path("scripts/lib/gateway-routes.ps1")
-          gateway_bash_source = Path("scripts/gateway-routes.sh")
+          linux_registry_path = Path("scripts/lib/services.json")
           gateway_text = gateway_source.read_text(encoding="utf-8-sig") if gateway_source.is_file() else ""
-          gateway_bash_text = gateway_bash_source.read_text(encoding="utf-8-sig") if gateway_bash_source.is_file() else ""
           names_block = re.search(r"\$script:McpGatewayNames\s*=\s*\[ordered\]@\{(.*?)\}", gateway_text, re.S)
           SERVER_NAMES = dict(re.findall(r"'([a-z0-9-]+)'\s*=\s*'([^']+)'", names_block.group(1))) if names_block else {}
           windows_gateway = bool(SERVER_NAMES)
-          if not SERVER_NAMES and gateway_bash_text:
-              SERVER_NAMES = dict(re.findall(r'\("(mcp-[a-z0-9-]+)","([^\"]+)"', gateway_bash_text))
           if not SERVER_NAMES:
-              fail("无法从 scripts/lib/gateway-routes.ps1 或 scripts/gateway-routes.sh 解析网关服务名映射")
+              try:
+                  linux_doc = json.loads(linux_registry_path.read_text(encoding="utf-8-sig"))
+              except (OSError, ValueError):
+                  linux_doc = {}
+              SERVER_NAMES = {str(s.get("id") or ""): str(s.get("gatewayName") or "") for s in (linux_doc.get("services") or []) if isinstance(s, dict) and s.get("id") and s.get("gatewayName")}
+          if not SERVER_NAMES:
+              fail("无法从 scripts/lib/gateway-routes.ps1 或 scripts/lib/services.json 解析网关服务名映射")
           # 样例中的仓库根占位符（T-ENV-02）：由 mcpctl 菜单 8 生成 gateway.routes.json 时替换为本机绝对路径
           PLACEHOLDER = "${MCP_SUITE_ROOT}"
           CONFIG_NAME = "mcp.config.json"
@@ -349,33 +390,29 @@ jobs:
           registry_path = Path("scripts/mcpctl.config.ps1")
           sample_path = Path("gateway.routes.sample.json")
 
-          bash_registry_path = Path("scripts/mcpctl.sh")
           registry_text = registry_path.read_text(encoding="utf-8-sig") if registry_path.is_file() else ""
-          bash_registry_text = bash_registry_path.read_text(encoding="utf-8-sig") if bash_registry_path.is_file() else ""
-          if not registry_text and not bash_registry_text:
-              fail("缺少 scripts/mcpctl.config.ps1 和 scripts/mcpctl.sh 注册表")
+          if not registry_text:
+              fail(f"缺少 {registry_path}")
           if not sample_path.is_file():
               fail("缺少 gateway.routes.sample.json")
 
           sample_text = sample_path.read_text(encoding="utf-8-sig") if sample_path.is_file() else ""
 
-          # 1) 从平台注册表解析服务启动命令（不执行 PowerShell/Bash）
+          # 1) 从平台注册表解析服务启动命令（PS 主源；缺失时回退 Linux 注册表 startCommand，不执行 PowerShell/Bash）
           start_commands = {}
           for matched in re.finditer(r"Id\s*=\s*'([^']+)'.*?StartCommand\s*=\s*@\(([^)]*)\)", registry_text, re.S):
               service_id, items = matched.group(1), re.findall(r"'([^']*)'", matched.group(2))
               start_commands[service_id] = items
           windows_registry = bool(start_commands)
-          if not start_commands and bash_registry_text:
-              def bash_array(name):
-                  match = re.search(rf"^{name}=\(([^)]*)\)$", bash_registry_text, re.M)
-                  if not match:
-                      return []
-                  return re.findall(r'"([^\"]*)"|([^\s]+)', match.group(1))
-              ids = [a or b for a, b in bash_array("service_ids")]
-              commands = [a or b for a, b in bash_array("commands")]
-              launchers = [a or b for a, b in bash_array("command_args")]
-              for index, service_id in enumerate(ids):
-                  start_commands[service_id] = [commands[index], launchers[index]] if index < len(commands) and index < len(launchers) else []
+          if not start_commands:
+              try:
+                  linux_doc = json.loads(linux_registry_path.read_text(encoding="utf-8-sig"))
+              except (OSError, ValueError):
+                  linux_doc = {}
+              for entry in (linux_doc.get("services") or []):
+                  if isinstance(entry, dict) and entry.get("id"):
+                      items = entry.get("startCommand")
+                      start_commands[str(entry["id"])] = items if isinstance(items, list) else []
           if len(start_commands) < 4:
               fail(f"注册表解析到的 StartCommand 只有 {len(start_commands)} 条（预期至少 4 条）")
           for service_id, items in start_commands.items():
@@ -469,14 +506,19 @@ jobs:
           #   服务顺序 —— 注册表 scripts/mcpctl.config.ps1 的 ConfigKey 出现顺序；
           #   必填集合 —— docs/services/配置字段说明.md 字段全表里「必填」列为「是」的行。
           registry_file = Path("scripts/mcpctl.config.ps1")
-          bash_registry_file = Path("scripts/mcpctl.sh")
+          linux_registry_file = Path("scripts/lib/services.json")
           registry_source_text = registry_file.read_text(encoding="utf-8-sig") if registry_file.is_file() else ""
-          bash_registry_text = bash_registry_file.read_text(encoding="utf-8-sig") if bash_registry_file.is_file() else ""
           SERVICES = re.findall(r"ConfigKey\s*=\s*'([^']+)'", registry_source_text)
-          windows_registry = bool(re.findall(r"ConfigKey\s*=\s*'([^']+)'", registry_source_text))
-          if not SERVICES and bash_registry_text:
-              match = re.search(r"^config_keys=\(([^)]*)\)$", bash_registry_text, re.M)
-              SERVICES = [a or b for a, b in re.findall(r'"([^\"]*)"|([^ ]+)', match.group(1))] if match else []
+          windows_registry = bool(SERVICES)
+          try:
+              linux_doc = json.loads(linux_registry_file.read_text(encoding="utf-8-sig"))
+          except (OSError, ValueError):
+              linux_doc = {}
+          linux_keys = [str(s.get("configKey") or "") for s in (linux_doc.get("services") or []) if isinstance(s, dict)]
+          if not SERVICES:
+              SERVICES = linux_keys
+          if SERVICES and linux_keys and SERVICES != linux_keys:
+              fail(f"两平台服务顺序不一致：{registry_file}={SERVICES} vs {linux_registry_file}={linux_keys}")
           field_doc_file = Path("docs/services/配置字段说明.md")
           field_doc_text = field_doc_file.read_text(encoding="utf-8-sig") if field_doc_file.is_file() else ""
           EXPECTED_REQUIRED = {name: [] for name in SERVICES}
@@ -488,9 +530,12 @@ jobs:
               items = re.findall(r"'([^']*)'", group)
               if len(items) >= 2:
                   launcher_paths.append(items[1])
-          if not launcher_paths and bash_registry_text:
-              match = re.search(r"^command_args=\(([^)]*)\)$", bash_registry_text, re.M)
-              launcher_paths = [a or b for a, b in re.findall(r'"([^\"]*)"|([^\s]+)', match.group(1))] if match else []
+          if not launcher_paths:
+              launcher_paths = [
+                  str(s["startCommand"][1])
+                  for s in (linux_doc.get("services") or [])
+                  if isinstance(s, dict) and isinstance(s.get("startCommand"), list) and len(s["startCommand"]) == 2 and s["startCommand"][1]
+              ]
 
           errors = []
 

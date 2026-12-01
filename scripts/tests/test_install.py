@@ -68,6 +68,30 @@ class InstallerUnitTests(unittest.TestCase):
             linux = dict(installer.dependency_paths())
         self.assertTrue(str(linux["gerrit"]).endswith("venv/bin/python"))
         self.assertTrue(str(linux["github"]).endswith("github-mcp-server"))
+        self.assertTrue(str(linux["jenkins"]).endswith("mcp-jenkins" + os.sep + "node_modules"))
+        self.assertTrue(str(linux["atlassian"]).endswith("venv/bin/python"))
+
+    def test_registry_drives_service_contract(self) -> None:
+        self.assertEqual(installer.SERVICES, ("gerrit", "github", "jenkins", "atlassian"))
+        self.assertEqual(
+            installer.SERVICE_IDS,
+            ("mcp-gerrit", "mcp-github", "mcp-jenkins", "mcp-atlassian"),
+        )
+        self.assertEqual(installer.required_fields("gerrit"), ("baseUrl", "username", "httpPassword"))
+        self.assertEqual(installer.required_fields("github"), ("baseUrl", "pat"))
+        self.assertEqual(installer.required_fields("jenkins"), ("baseUrl", "username", "apiToken"))
+        self.assertEqual(
+            installer.required_fields("atlassian"),
+            ("deployment", "jiraBaseUrl", "confluenceBaseUrl", "personalAccessToken"),
+        )
+
+    def test_load_registry_requires_nonempty_services_array(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            broken = Path(td) / "services.json"
+            broken.write_text('{"services": []}', encoding="utf-8")
+            with patch.object(installer, "REGISTRY", broken):
+                with self.assertRaisesRegex(RuntimeError, "services"):
+                    installer.load_registry()
 
     def test_install_refuses_missing_ensurepip_before_creating_venv(self) -> None:
         req = installer.ROOT / "mcp-gerrit" / "requirements.txt"

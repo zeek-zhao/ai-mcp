@@ -34,9 +34,10 @@ PY
 "$CTL" test --structural >/dev/null
 # A successful MCP initialize probe is tested via an isolated stdio mock and temporary config.
 MOCK_ROOT="$TMP/mock-root"
-mkdir -p "$MOCK_ROOT/scripts" "$MOCK_ROOT/mcp-gerrit/venv/bin"
+mkdir -p "$MOCK_ROOT/scripts/lib" "$MOCK_ROOT/mcp-gerrit/venv/bin"
 cp "$ROOT/mcp.config.sample.json" "$ROOT/mcp.config.schema.json" "$ROOT/gateway.routes.sample.json" "$MOCK_ROOT/"
 cp "$CTL" "$MOCK_ROOT/scripts/mcpctl.sh"
+cp "$ROOT/scripts/lib/services.json" "$MOCK_ROOT/scripts/lib/services.json"
 cat > "$MOCK_ROOT/mock-mcp" <<'PY'
 #!/usr/bin/env python3
 import json, sys
